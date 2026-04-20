@@ -119,7 +119,7 @@ const triggerCoverUpload = () => {
   coverInput.value.click()
 }
 
-const handleCoverUpload = (event) => {
+const handleCoverUpload = async (event) => {
   const file = event.target.files[0]
   if (!file) return
   
@@ -135,11 +135,26 @@ const handleCoverUpload = (event) => {
     return
   }
   
-  const reader = new FileReader()
-  reader.onload = (e) => {
-    form.cover = e.target.result
+  const formData = new FormData()
+  formData.append('file', file)
+  
+  try {
+    const response = await fetch('/api/admin/upload', {
+      method: 'POST',
+      body: formData
+    })
+    const result = await response.json()
+    
+    if (result.code === 200) {
+      form.cover = result.data.url
+      ElMessage.success('封面上传成功')
+    } else {
+      ElMessage.error(result.msg || '上传失败')
+    }
+  } catch (error) {
+    console.error('封面上传失败:', error)
+    ElMessage.error('封面上传失败')
   }
-  reader.readAsDataURL(file)
 }
 
 const removeCover = () => {

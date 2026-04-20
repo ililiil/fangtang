@@ -105,15 +105,22 @@ def process_base64_image(image_data, prefix='image'):
     if not image_data:
         return ''
     
-    # 如果不是Base64 data URL，直接返回
-    if not isinstance(image_data, str) or not image_data.startswith('data:'):
+    if not isinstance(image_data, str):
+        return image_data
+    
+    image_data = image_data.strip()
+    if not image_data:
+        return ''
+    
+    if image_data.startswith('/uploads/') or image_data.startswith('http://') or image_data.startswith('https://'):
+        return image_data
+    
+    if not image_data.startswith('data:'):
         return image_data
     
     try:
-        # 解析Base64 data URL
         header, encoded = image_data.split(',', 1)
         
-        # 提取文件扩展名
         if 'image/' in header:
             file_ext = header.split('image/')[1].split(';')[0]
         elif 'jpeg' in header:
@@ -123,25 +130,21 @@ def process_base64_image(image_data, prefix='image'):
         elif 'webp' in header:
             file_ext = 'webp'
         else:
-            file_ext = 'jpg'  # 默认扩展名
+            file_ext = 'jpg'
         
-        # 解码Base64数据
+        import base64
         file_data = base64.b64decode(encoded)
         
-        # 生成唯一文件名
         timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
         random_suffix = uuid.uuid4().hex[:8]
         filename = f"{prefix}_{timestamp}_{random_suffix}.{file_ext}"
         
-        # 确保uploads目录存在
         os.makedirs('uploads', exist_ok=True)
         
-        # 保存文件
         filepath = os.path.join('uploads', filename)
         with open(filepath, 'wb') as f:
             f.write(file_data)
         
-        # 返回相对路径
         relative_path = f"/uploads/{filename}"
         logger.info(f"图片已保存: {filename} ({len(file_data)} bytes)")
         
@@ -150,6 +153,26 @@ def process_base64_image(image_data, prefix='image'):
     except Exception as e:
         logger.error(f"图片处理失败: {e}")
         return ''
+
+def process_image_fields(data, fields):
+    """
+    处理数据中的图片字段，将 Base64 转为文件路径
+    
+    Args:
+        data: 包含图片字段的字典
+        fields: 需要处理的图片字段列表
+    
+    Returns:
+        dict: 处理后的数据字典
+    """
+    if not data or not isinstance(data, dict):
+        return data
+    
+    for field in fields:
+        if field in data and data[field]:
+            data[field] = process_base64_image(data[field], field)
+    
+    return data
 
 def get_db():
     db = getattr(g, '_database', None)
@@ -1303,6 +1326,8 @@ def create_project():
     if not title or not title.strip():
         return jsonify({'status': 'error', 'message': '项目标题不能为空'}), 400
     
+    cover_image = process_base64_image(cover_image, 'cover_image')
+    
     user_id = get_or_create_user(invite_code)
     
     db = get_db()
@@ -1371,6 +1396,8 @@ def update_project(project_id):
     project = cursor.fetchone()
     if not project:
         return jsonify({'status': 'error', 'message': '项目不存在'}), 404
+    
+    data = process_image_fields(data, ['cover_image'])
     
     updates = []
     values = []
@@ -2670,6 +2697,8 @@ def create_advertisement():
         if not data:
             return jsonify({'status': 'error', 'message': '缺少广告数据'}), 400
         
+        data = process_image_fields(data, ['image'])
+        
         title = data.get('title', '')
         image = data.get('image', '')
         link_url = data.get('link_url', '')
@@ -2705,6 +2734,8 @@ def update_advertisement(ad_id):
         
         if not data:
             return jsonify({'status': 'error', 'message': '缺少广告数据'}), 400
+        
+        data = process_image_fields(data, ['image'])
         
         conn = get_db()
         cursor = conn.cursor()
@@ -3130,6 +3161,8 @@ def get_admin_works():
 def create_admin_work():
     data = request.json
     
+    data = process_image_fields(data, ['image', 'qr_code'])
+    
     title = data.get('title')
     student_name = data.get('student_name')
     image = data.get('image')
@@ -3179,6 +3212,8 @@ def update_admin_work(id):
     work = cursor.fetchone()
     if not work:
         return jsonify({'code': 404, 'msg': '作品不存在'}), 404
+    
+    data = process_image_fields(data, ['image', 'qr_code'])
     
     update_fields = []
     update_values = []
@@ -3563,6 +3598,8 @@ def create_admin_advertisement():
         if not data:
             return jsonify({'code': 400, 'msg': '缺少广告数据'}), 400
         
+        data = process_image_fields(data, ['image'])
+        
         title = data.get('title', '')
         image = data.get('image', '')
         link_url = data.get('link_url', '')
@@ -3594,6 +3631,8 @@ def update_admin_advertisement(ad_id):
         
         if not data:
             return jsonify({'code': 400, 'msg': '缺少广告数据'}), 400
+        
+        data = process_image_fields(data, ['image'])
         
         db = get_db()
         

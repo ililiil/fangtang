@@ -499,17 +499,31 @@ const resetForm = () => {
   coverFileList.value = []
 }
 
-const handleCoverUpload = (file) => {
+const handleCoverUpload = async (file) => {
   console.log('封面文件:', file)
   coverFileList.value = [file]
   
-  const reader = new FileReader()
-  reader.onload = (e) => {
-    projectForm.value.cover_image = e.target.result
-    projectForm.value.cover_file = file.raw
-    console.log('封面已读取:', projectForm.value.cover_image)
+  const formData = new FormData()
+  formData.append('file', file.raw)
+  
+  try {
+    const response = await fetch('/api/admin/upload', {
+      method: 'POST',
+      body: formData
+    })
+    const result = await response.json()
+    
+    if (result.code === 200) {
+      projectForm.value.cover_image = result.data.url
+      projectForm.value.cover_file = null
+      console.log('封面上传成功:', projectForm.value.cover_image)
+    } else {
+      ElMessage.error(result.msg || '上传失败')
+    }
+  } catch (error) {
+    console.error('封面上传失败:', error)
+    ElMessage.error('封面上传失败')
   }
-  reader.readAsDataURL(file.raw)
 }
 
 const removeCover = () => {

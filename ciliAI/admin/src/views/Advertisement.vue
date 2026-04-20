@@ -215,18 +215,32 @@ const beforeImageUpload = (file) => {
   return true
 }
 
-const handleImageUpload = (options) => {
+const handleImageUpload = async (options) => {
   const { file, onSuccess, onError } = options
-  const reader = new FileReader()
-  reader.onload = (e) => {
-    form.value.image = e.target.result
-    onSuccess()
-  }
-  reader.onerror = () => {
-    onError()
+  
+  const formData = new FormData()
+  formData.append('file', file)
+  
+  try {
+    const response = await fetch('/api/admin/upload', {
+      method: 'POST',
+      body: formData
+    })
+    const result = await response.json()
+    
+    if (result.code === 200) {
+      form.value.image = result.data.url
+      ElMessage.success('图片上传成功')
+      onSuccess()
+    } else {
+      ElMessage.error(result.msg || '上传失败')
+      onError()
+    }
+  } catch (error) {
+    console.error('上传失败:', error)
     ElMessage.error('图片上传失败')
+    onError()
   }
-  reader.readAsDataURL(file)
 }
 
 const formatTime = (time) => {
