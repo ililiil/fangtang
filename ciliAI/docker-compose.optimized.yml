@@ -91,7 +91,7 @@ services:
 
   admin:
     build:
-      context: ./admin
+      context: ./backup/flask-frontend-admin-original/ruoyi
       dockerfile: Dockerfile
     container_name: ciliai-admin
     ports:
