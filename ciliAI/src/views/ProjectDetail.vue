@@ -835,7 +835,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted, nextTick, inject } from 'vue'
+import { ref, reactive, computed, onMounted, nextTick, inject, triggerRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { generateImage as volcGenerateImage, editImage as volcEditImage, extendImage as volcExtendImage } from '../utils/volcengine.js'
@@ -849,12 +849,13 @@ const currentInviteCode = ref(localStorage.getItem('inviteCode') || '')
 const accessKeyId = import.meta.env.VITE_VOLC_AK_1 || import.meta.env.VITE_VOLC_AK || ''
 const secretAccessKey = import.meta.env.VITE_VOLC_SK_1 || import.meta.env.VITE_VOLC_SK || ''
 
-const difyApiKey = 'app-jd05GWziMofrIu8sX7FFfLd2'
+const difyApiKey = import.meta.env.VITE_DIFY_API_KEY || 'app-jd05GWziMofrIu8sX7FFfLd2'
 const difyApiUrl = '/dify-api/chat-messages'
 
 const activeModule = ref('chat')
 const isSaving = ref(false)
 const isSending = ref(false)
+const currentRequestController = ref(null)
 
 // 算力相关
 const userComputePower = ref(0)
@@ -1096,7 +1097,7 @@ const loadChatSessions = async () => {
     const result = await response.json()
     
     if (result.status === 'success') {
-      chatList.value = result.sessions.map(session => ({
+      chatList.value = result.sessions.map(session => reactive({
         id: session.id.toString(),
         title: session.title,
         conversationId: session.conversation_id || '',
@@ -1215,14 +1216,14 @@ const saveProject = async () => {
 const createNewChat = async () => {
   const inviteCode = localStorage.getItem('inviteCode') || ''
   
-  const newChat = {
+  const newChat = reactive({
     id: Date.now().toString(),
     title: '新对话',
     updateTime: new Date().toLocaleString('zh-CN'),
     messages: [],
     conversationId: '',
     selectedPeople: selectedPeople.value
-  }
+  })
   
   try {
     if (inviteCode && project.value.id) {
@@ -1247,16 +1248,47 @@ const createNewChat = async () => {
     console.error('保存会话失败:', error)
   }
   
-  chatList.value.unshift(newChat)
+  chatList.value.push(newChat)
   currentChatId.value = newChat.id
   inputMessage.value = ''
   localStorage.removeItem('currentConversationId')
   console.log('✅ 新对话已创建，conversationId 已清空')
 }
 
-const selectChat = (chatId) => {
+const selectChat = async (chatId) => {
   currentChatId.value = chatId
+  
+  const chat = chatList.value.find(c => c.id === chatId)
+  if (chat && chat.messages.length === 0) {
+    await loadChatMessages(chatId)
+  }
+  
   scrollToBottom()
+}
+
+const loadChatMessages = async (chatId) => {
+  const inviteCode = localStorage.getItem('inviteCode') || ''
+  if (!inviteCode) return
+  
+  try {
+    const response = await fetch(`/api/chat/messages?invite_code=${encodeURIComponent(inviteCode)}&chat_id=${chatId}`)
+    const result = await response.json()
+    
+    if (result.status === 'success' && result.messages) {
+      const chat = chatList.value.find(c => c.id === chatId)
+      if (chat) {
+        chat.messages = result.messages.map(msg => reactive({
+          id: msg.id.toString(),
+          role: msg.role,
+          content: msg.content,
+          time: new Date(msg.create_time).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
+          status: 'success'
+        }))
+      }
+    }
+  } catch (error) {
+    console.error('加载消息失败:', error)
+  }
 }
 
 const deleteChat = async (chatId) => {
@@ -1303,6 +1335,12 @@ const deleteChat = async (chatId) => {
 const sendMessage = async () => {
   if (!inputMessage.value.trim() || isSending.value) return
   
+  if (currentRequestController.value) {
+    console.log('🛑 取消之前的请求')
+    currentRequestController.value.abort()
+    currentRequestController.value = null
+  }
+  
   const inviteCode = localStorage.getItem('inviteCode') || ''
   if (!inviteCode) {
     ElMessage.warning('请先登录后再发送消息')
@@ -1321,42 +1359,39 @@ const sendMessage = async () => {
   const message = inputMessage.value.trim()
   inputMessage.value = ''
   
-  const currentChat = chatList.value.find(c => c.id === currentChatId.value)
-  if (!currentChat) {
-    createNewChat()
+  let chat = chatList.value.find(c => c.id === currentChatId.value)
+  if (!chat) {
+    await createNewChat()
+    chat = chatList.value.find(c => c.id === currentChatId.value)
   }
   
-  const userMessage = {
+  if (!chat) {
+    ElMessage.error('创建会话失败，请重试')
+    return
+  }
+  
+  chat.messages.push(reactive({
     id: Date.now().toString(),
     role: 'user',
     content: message,
     time: new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
     status: 'success'
-  }
-  
-  const chat = chatList.value.find(c => c.id === currentChatId.value)
-  if (chat) {
-    chat.messages.push(userMessage)
-    chat.title = message.slice(0, 20) + (message.length > 20 ? '...' : '')
-    chat.updateTime = new Date().toLocaleString('zh-CN')
-  }
+  }))
+  chat.title = message.slice(0, 20) + (message.length > 20 ? '...' : '')
+  chat.updateTime = new Date().toLocaleString('zh-CN')
   
   scrollToBottom()
   
   isSending.value = true
   
   const aiMessageId = (Date.now() + 1).toString()
-  const aiMessage = {
+  chat.messages.push(reactive({
     id: aiMessageId,
     role: 'assistant',
     content: '',
     time: new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }),
     status: 'sending'
-  }
-  
-  if (chat) {
-    chat.messages.push(aiMessage)
-  }
+  }))
   
   scrollToBottom()
   
@@ -1368,10 +1403,20 @@ const sendMessage = async () => {
       message,
       chat.conversationId,
       selectedPeople.value,
-      (chunk, receivedConversationId) => {
-        const msgIndex = chat.messages.findIndex(m => m.id === aiMessageId)
-        if (msgIndex > -1) {
-          chat.messages[msgIndex].content += chunk
+      (chunk, receivedConversationId, isFullAnswer) => {
+        console.log('🔄 onChunk 回调被调用，chunk 长度:', chunk?.length || 0, '是否完整答案:', isFullAnswer)
+        console.log('🔍 查找消息，aiMessageId:', aiMessageId)
+        console.log('📋 当前 chat.messages 数量:', chat.messages.length)
+        const msg = chat.messages.find(m => m.id === aiMessageId)
+        console.log('🎯 找到的消息:', msg ? `id=${msg.id}, content长度=${msg.content.length}` : '未找到')
+        if (msg && chunk) {
+          if (isFullAnswer) {
+            msg.content = chunk
+            console.log('📝 消息内容已设置（完整答案）:', msg.content.length, '字符')
+          } else {
+            msg.content += chunk
+            console.log('📝 消息内容已更新（累加）:', msg.content.length, '字符')
+          }
         }
         
         if (receivedConversationId && chat) {
@@ -1479,6 +1524,8 @@ const sendMessage = async () => {
 
 const callDifyAPI = async (query, conversationId, people, onChunk) => {
   const controller = new AbortController()
+  currentRequestController.value = controller
+  
   const timeout = setTimeout(() => {
     console.warn('⏰ 请求超时触发（180秒），中止请求')
     controller.abort()
@@ -1599,6 +1646,10 @@ const callDifyAPI = async (query, conversationId, people, onChunk) => {
     if (reader) {
       reader.cancel().catch(() => {})
     }
+    clearTimeout(timeout)
+    if (currentRequestController.value === controller) {
+      currentRequestController.value = null
+    }
   }
 
   try {
@@ -1643,8 +1694,53 @@ const callDifyAPI = async (query, conversationId, people, onChunk) => {
               if (data.event === 'message' || data.event === 'agent_message') {
                 const answerText = data.answer || ''
                 result += answerText
+                console.log('📤 准备调用 onChunk，内容长度:', answerText.length)
                 if (onChunk) {
                   onChunk(answerText, data.conversation_id || newConversationId)
+                  console.log('✅ onChunk 已调用')
+                } else {
+                  console.warn('⚠️ onChunk 未定义')
+                }
+              }
+              
+              if (data.event === 'agent_thought') {
+                console.log('Agent 思考:', data.thought || data)
+              }
+              
+              if (data.event === 'text_chunk' || data.event === 'text') {
+                const answerText = data.text || data.answer || ''
+                if (answerText) {
+                  result += answerText
+                  if (onChunk) {
+                    onChunk(answerText, data.conversation_id || newConversationId)
+                  }
+                }
+              }
+              
+              if (data.event === 'node_finished') {
+                console.log('节点完成:', data.data?.node_type, data.data?.title)
+                if (data.data?.node_type === 'answer' && data.data?.outputs?.answer) {
+                  const answerText = data.data.outputs.answer
+                  result = answerText
+                  console.log('📤 从answer节点获取答案，长度:', answerText.length)
+                  if (onChunk) {
+                    onChunk(answerText, data.conversation_id || newConversationId, true)
+                    console.log('✅ onChunk 已调用（完整答案）')
+                  }
+                }
+              }
+              
+              if (data.event === 'workflow_finished') {
+                console.log('工作流完成:', data.data?.status)
+                if (data.data?.outputs?.answer) {
+                  const answerText = data.data.outputs.answer
+                  if (!result) {
+                    result = answerText
+                    console.log('📤 从workflow获取答案，长度:', answerText.length)
+                    if (onChunk) {
+                      onChunk(answerText, data.conversation_id || newConversationId, true)
+                    }
+                  }
                 }
               }
               
@@ -1687,12 +1783,13 @@ const callDifyAPI = async (query, conversationId, people, onChunk) => {
     cleanup()
     console.error('❌ 流式处理出错:', error)
     
-    if (error.name === 'AbortError' || error.message.includes('abort')) {
+    if (error.name === 'AbortError' || error.message?.includes('abort')) {
+      console.log('⚠️ 请求被中止（可能是用户发送了新消息）')
       if (result.length > 0) {
-        console.log('⚠️ 请求被中止但已有部分响应，返回已获取的内容')
+        console.log('✅ 已有部分响应，返回已获取的内容')
         return { answer: result, conversationId: newConversationId }
       }
-      throw new Error('请求被中止，请检查网络连接后重试。')
+      return { answer: '', conversationId: newConversationId }
     }
     throw error
   }

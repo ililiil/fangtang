@@ -105,7 +105,7 @@ def init_mysql_database():
                 type VARCHAR(50) NOT NULL,
                 prompt TEXT,
                 negative_prompt TEXT,
-                image_url VARCHAR(500),
+                image_url LONGTEXT,
                 image_width INT,
                 image_height INT,
                 image_size INT,
@@ -164,9 +164,11 @@ def init_mysql_database():
 
             """CREATE TABLE IF NOT EXISTS ip_works (
                 id INT PRIMARY KEY AUTO_INCREMENT,
+                user_id INT NULL,
                 title VARCHAR(500) NOT NULL,
                 student_name VARCHAR(200),
                 image VARCHAR(500),
+                qr_code TEXT,
                 tags TEXT,
                 cost VARCHAR(50),
                 duration VARCHAR(50),
@@ -178,7 +180,8 @@ def init_mysql_database():
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMP NULL,
                 is_featured INT DEFAULT 0,
-                sort_order INT DEFAULT 0
+                sort_order INT DEFAULT 0,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4""",
 
             """CREATE TABLE IF NOT EXISTS orders (
@@ -233,6 +236,20 @@ def init_mysql_database():
                 logger.info(f"✓ 表 {i}/{len(tables)} 创建完成")
             except Exception as e:
                 logger.warning(f"表创建警告（可能已存在）: {e}")
+
+        migrations = [
+            ("ALTER TABLE ip_works ADD COLUMN user_id INT NULL", "ip_works.user_id"),
+            ("ALTER TABLE ip_works ADD COLUMN qr_code TEXT NULL", "ip_works.qr_code"),
+        ]
+        for sql, field in migrations:
+            try:
+                cursor.execute(sql)
+                logger.info(f"✓ 字段迁移完成: {field}")
+            except Exception as e:
+                if "Duplicate column" in str(e) or "already exists" in str(e).lower():
+                    pass
+                else:
+                    logger.warning(f"字段迁移警告: {field} - {e}")
 
         cursor.execute("SELECT COUNT(*) as count FROM users")
         result = cursor.fetchone()

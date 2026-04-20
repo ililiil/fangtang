@@ -49,6 +49,7 @@ else:
     logger.info(f"数据库路径: {DATABASE}")
 
 ADMIN_BASE_URL = os.getenv('ADMIN_BASE_URL', 'http://localhost:5002')
+DIFY_API_URL = os.getenv('DIFY_API_URL', 'https://whhongyi.com.cn/v1/chat-messages')
 
 UPLOAD_FOLDER = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'uploads')
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
@@ -58,6 +59,14 @@ ALLOWED_EXTENSIONS = {'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'}
 def allowed_file(filename):
     """检查文件扩展名是否允许"""
     return '.' in filename and filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
+
+def extract_base64(data):
+    """从 data URL 中提取纯 base64 数据"""
+    if data and data.startswith('data:'):
+        comma_index = data.find(',')
+        if comma_index != -1:
+            return data[comma_index + 1:]
+    return data
 
 def convert_image_url(image_url):
     """转换图片URL，将管理后台上传的图片路径转换为完整URL"""
@@ -153,11 +162,47 @@ def get_db():
             db.row_factory = sqlite3.Row
     return db
 
+def execute_query(query, params=None, fetch_one=False, fetch_all=False):
+    """
+    统一执行数据库查询的辅助函数，自动处理 MySQL 和 SQLite 的差异
+    
+    Args:
+        query: SQL 查询语句
+        params: 查询参数
+        fetch_one: 是否获取单条记录
+        fetch_all: 是否获取所有记录
+    
+    Returns:
+        如果 fetch_one=True: 返回单条记录或 None
+        如果 fetch_all=True: 返回记录列表
+        否则: 返回 cursor
+    """
+    db = get_db()
+    cursor = db.cursor()
+    
+    if params is None:
+        params = ()
+    
+    if DB_TYPE == 'mysql':
+        cursor.execute(query, params)
+    else:
+        cursor.execute(query, params)
+    
+    if fetch_one:
+        return cursor.fetchone()
+    elif fetch_all:
+        return cursor.fetchall()
+    else:
+        return cursor
+
 @app.teardown_appcontext
 def close_connection(exception):
     db = getattr(g, '_database', None)
     if db is not None:
-        db.close()
+        try:
+            db.close()
+        except:
+            pass
 
 def init_db():
     if DB_TYPE == 'mysql':
@@ -165,7 +210,7 @@ def init_db():
         conn = pymysql.connect(**DATABASE)
         cursor = conn.cursor()
     else:
-        conn = sqlite3.connect(DATABASE)
+        conn = get_db()
         cursor = conn.cursor()
         cursor.execute('PRAGMA foreign_keys = ON')
     
@@ -294,9 +339,11 @@ def init_db():
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS ip_works (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER,
             title TEXT NOT NULL,
             student_name TEXT,
             image TEXT,
+            qr_code TEXT,
             tags TEXT,
             cost TEXT,
             duration TEXT,
@@ -306,7 +353,8 @@ def init_db():
             category TEXT DEFAULT 'IP版权库',
             status TEXT DEFAULT 'active',
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL
         )
     ''')
     
@@ -416,6 +464,14 @@ def init_db():
         cursor.execute('ALTER TABLE ip_works ADD COLUMN sort_order INTEGER DEFAULT 0')
     except:
         pass
+    try:
+        cursor.execute('ALTER TABLE ip_works ADD COLUMN user_id INTEGER')
+    except:
+        pass
+    try:
+        cursor.execute('ALTER TABLE ip_works ADD COLUMN qr_code TEXT')
+    except:
+        pass
     
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS orders (
@@ -523,7 +579,7 @@ def init_db():
             try:
                 cursor.execute('''
                     INSERT INTO advertisements (title, image, link_url, status, sort_order, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s)
                 ''', (ad['title'], ad['image'], ad['link_url'], ad['status'], ad['sort_order'], datetime.now(), datetime.now()))
             except Exception as e:
                 logger.error(f"Error inserting default ad: {e}")
@@ -532,8 +588,7 @@ def init_db():
                      "666666", "777777", "888888", "999999", "000000"]
     for code in default_codes:
         try:
-            cursor.execute('INSERT OR IGNORE INTO invite_codes (code, compute_power) VALUES (?, ?)', 
-                          (code, 1000))
+            cursor.execute('INSERT OR IGNORE INTO invite_codes (code, compute_power) VALUES (%s, %s)', (code, 1000))
         except:
             pass
     
@@ -545,7 +600,7 @@ def init_db():
             {
                 'title': '星际穿越者',
                 'student_name': 'CiliAI官方',
-                'image': 'https://picsum.photos/400/600?random=10',
+                'image': 'https://picsum.photos/400/600%srandom=10',
                 'tags': '["AI动画","现代科幻","穿越"]',
                 'cost': '1000算力/分钟',
                 'duration': '420分钟',
@@ -557,7 +612,7 @@ def init_db():
             {
                 'title': '古风仙侠传',
                 'student_name': 'CiliAI官方',
-                'image': 'https://picsum.photos/400/600?random=11',
+                'image': 'https://picsum.photos/400/600%srandom=11',
                 'tags': '["AI动画","古风","仙侠"]',
                 'cost': '1200算力/分钟',
                 'duration': '600分钟',
@@ -569,7 +624,7 @@ def init_db():
             {
                 'title': '都市悬疑夜',
                 'student_name': 'CiliAI官方',
-                'image': 'https://picsum.photos/400/600?random=12',
+                'image': 'https://picsum.photos/400/600%srandom=12',
                 'tags': '["AI动画","都市","悬疑"]',
                 'cost': '1100算力/分钟',
                 'duration': '480分钟',
@@ -581,7 +636,7 @@ def init_db():
             {
                 'title': 'AI创作者作品1',
                 'student_name': 'AI爱好者小明',
-                'image': 'https://picsum.photos/400/600?random=13',
+                'image': 'https://picsum.photos/400/600%srandom=13',
                 'tags': '["AI动画","创意","实验"]',
                 'cost': '800算力/分钟',
                 'duration': '300分钟',
@@ -593,7 +648,7 @@ def init_db():
             {
                 'title': 'AI创作者作品2',
                 'student_name': '创意达人小红',
-                'image': 'https://picsum.photos/400/600?random=14',
+                'image': 'https://picsum.photos/400/600%srandom=14',
                 'tags': '["AI动画","现代","情感"]',
                 'cost': '900算力/分钟',
                 'duration': '360分钟',
@@ -605,7 +660,7 @@ def init_db():
             {
                 'title': 'AI创作者作品3',
                 'student_name': '技术宅阿杰',
-                'image': 'https://picsum.photos/400/600?random=15',
+                'image': 'https://picsum.photos/400/600%srandom=15',
                 'tags': '["AI动画","科幻","未来"]',
                 'cost': '950算力/分钟',
                 'duration': '400分钟',
@@ -622,7 +677,7 @@ def init_db():
                 sort_order = idx if idx < 3 else 999
                 cursor.execute('''
                     INSERT INTO ip_works (title, student_name, image, tags, cost, duration, price, copyright, introduction, category, is_featured, sort_order)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 ''', (work['title'], work['student_name'], work['image'], work['tags'], work['cost'], 
                      work['duration'], work['price'], work['copyright'], work['introduction'], work['category'],
                      is_featured, sort_order))
@@ -635,10 +690,48 @@ def init_db():
 if DB_TYPE != 'mysql':
     init_db()
 
+def run_db_migrations():
+    """运行数据库迁移，自动修复表结构"""
+    try:
+        if DB_TYPE == 'mysql':
+            import pymysql
+            conn = pymysql.connect(**DATABASE)
+            cursor = conn.cursor()
+            
+            cursor.execute("SHOW COLUMNS FROM advertisements LIKE 'image'")
+            result = cursor.fetchone()
+            
+            logger.info(f"数据库迁移检查 - image字段信息: {result}")
+            
+            if result:
+                if isinstance(result, dict):
+                    current_type = result.get('Type', '').lower()
+                else:
+                    current_type = str(result[1]).lower() if len(result) > 1 else ""
+                
+                logger.info(f"当前字段类型: {current_type}")
+                
+                if 'longtext' in current_type or 'mediumtext' in current_type:
+                    logger.info("advertisements.image 字段类型正确，无需迁移")
+                else:
+                    logger.info("正在迁移 advertisements.image 字段类型 -> LONGTEXT")
+                    cursor.execute("ALTER TABLE advertisements MODIFY COLUMN image LONGTEXT")
+                    conn.commit()
+                    logger.info("advertisements.image 字段迁移完成")
+            else:
+                logger.info("advertisements.image 字段不存在，跳过迁移")
+            
+            conn.close()
+    except Exception as e:
+        logger.error(f"数据库迁移失败: {e}")
+
+run_db_migrations()
+
 def get_user_by_invite_code(invite_code):
-    db = get_db()
-    cursor = db.execute('SELECT * FROM users WHERE invite_code = ?', (invite_code,))
-    return cursor.fetchone()
+    if DB_TYPE == 'mysql':
+        return execute_query('SELECT * FROM users WHERE invite_code = %s', (invite_code,), fetch_one=True)
+    else:
+        return execute_query('SELECT * FROM users WHERE invite_code = %s', (invite_code,), fetch_one=True)
 
 def get_user_id_by_invite_code(invite_code):
     user = get_user_by_invite_code(invite_code)
@@ -646,8 +739,11 @@ def get_user_id_by_invite_code(invite_code):
 
 def create_user(invite_code, compute_power=0):
     db = get_db()
-    cursor = db.execute('INSERT INTO users (invite_code, compute_power) VALUES (?, ?)', 
-                       (invite_code, compute_power))
+    cursor = db.cursor()
+    if DB_TYPE == 'mysql':
+        cursor.execute('INSERT INTO users (invite_code, compute_power) VALUES (%s, %s)', (invite_code, compute_power))
+    else:
+        cursor.execute('INSERT INTO users (invite_code, compute_power) VALUES (%s, %s)', (invite_code, compute_power))
     db.commit()
     return cursor.lastrowid
 
@@ -658,12 +754,15 @@ def get_or_create_user(invite_code):
     return create_user(invite_code)
 
 def get_user_compute_power(user_id):
-    db = get_db()
-    user = db.execute('SELECT compute_power FROM users WHERE id = ?', (user_id,)).fetchone()
+    if DB_TYPE == 'mysql':
+        user = execute_query('SELECT compute_power FROM users WHERE id = %s', (user_id,), fetch_one=True)
+    else:
+        user = execute_query('SELECT compute_power FROM users WHERE id = %s', (user_id,), fetch_one=True)
     return user['compute_power'] if user else 0
 
 def deduct_compute_power(user_id, amount, operation_type, project_id=None, record_id=None, description=None):
     db = get_db()
+    cursor = db.cursor()
     current_power = get_user_compute_power(user_id)
     
     if current_power < amount:
@@ -671,18 +770,24 @@ def deduct_compute_power(user_id, amount, operation_type, project_id=None, recor
     
     new_power = current_power - amount
     
-    db.execute('UPDATE users SET compute_power = ?, total_power_used = total_power_used + ?, last_active = ? WHERE id = ?',
-               (new_power, amount, datetime.now(), user_id))
-    
-    db.execute('''
-        INSERT INTO compute_power_logs 
-        (user_id, project_id, record_id, operation_type, power_change, power_before, power_after, description)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    ''', (user_id, project_id, record_id, operation_type, -amount, current_power, new_power, description))
+    if DB_TYPE == 'mysql':
+        cursor.execute('UPDATE users SET compute_power = %s, total_power_used = total_power_used + %s, last_active = %s WHERE id = %s', (new_power, amount, datetime.now(), user_id))
+        cursor.execute('''
+            INSERT INTO compute_power_logs 
+            (user_id, project_id, record_id, operation_type, power_change, power_before, power_after, description)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+        ''', (user_id, project_id, record_id, operation_type, -amount, current_power, new_power, description))
+    else:
+        cursor.execute('UPDATE users SET compute_power = %s, total_power_used = total_power_used + %s, last_active = %s WHERE id = %s', (new_power, amount, datetime.now(), user_id))
+        cursor.execute('''
+            INSERT INTO compute_power_logs 
+            (user_id, project_id, record_id, operation_type, power_change, power_before, power_after, description)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+        ''', (user_id, project_id, record_id, operation_type, -amount, current_power, new_power, description))
     
     if project_id:
-        db.execute('UPDATE projects SET total_power_used = total_power_used + ?, update_time = ? WHERE id = ?',
-                   (amount, datetime.now(), project_id))
+        cursor = db.cursor()
+        cursor.execute('UPDATE projects SET total_power_used = total_power_used + %s, update_time = %s WHERE id = %s', (amount, datetime.now(), project_id))
     
     db.commit()
     return True, new_power
@@ -692,13 +797,14 @@ def add_compute_power(user_id, amount, operation_type, description=None):
     current_power = get_user_compute_power(user_id)
     new_power = current_power + amount
     
-    db.execute('UPDATE users SET compute_power = ?, last_active = ? WHERE id = ?',
-               (new_power, datetime.now(), user_id))
+    cursor = db.cursor()
+    cursor.execute('UPDATE users SET compute_power = %s, last_active = %s WHERE id = %s', (new_power, datetime.now(), user_id))
     
-    db.execute('''
+    cursor = db.cursor()
+    cursor.execute('''
         INSERT INTO compute_power_logs 
         (user_id, operation_type, power_change, power_before, power_after, description)
-        VALUES (?, ?, ?, ?, ?, ?)
+        VALUES (%s, %s, %s, %s, %s, %s)
     ''', (user_id, operation_type, amount, current_power, new_power, description))
     
     db.commit()
@@ -715,6 +821,14 @@ def get_visual_service():
     service.set_sk(key_info['sk'])
     logger.info(f"使用密钥组 {key_info['index']} (AK: {key_info['ak'][:10]}...)")
     return service
+
+@app.route('/health')
+def health_check():
+    return jsonify({
+        'status': 'healthy',
+        'service': 'ciliai-backend',
+        'version': '1.0.0'
+    })
 
 @app.route('/')
 def index():
@@ -790,7 +904,7 @@ def dify_proxy():
             remaining = get_user_compute_power(user_id)
             logger.info(f"算力已预扣减，跳过扣减步骤，当前剩余: {remaining}")
         
-        dify_url = 'https://whhongyi.com.cn/v1/chat-messages'
+        dify_url = DIFY_API_URL
         headers = {
             'Authorization': request.headers.get('Authorization', ''),
             'Content-Type': 'application/json'
@@ -844,26 +958,29 @@ def dify_proxy():
         def generate():
             nonlocal user_message_id, conversation_id
             
-            db = get_db()
-            db_created = True
-            
             try:
-                user_msg_cursor = db.execute('''
+                db = get_db()
+                cursor = db.cursor()
+
+                cursor.execute('''
                     INSERT INTO chat_messages 
                     (project_id, user_id, chat_id, role, content, power_cost)
-                    VALUES (?, ?, ?, ?, ?, ?)
+                    VALUES (%s, %s, %s, %s, %s, %s)
                 ''', (project_id, user_id, conversation_id, 'user', query, power_cost))
-                user_message_id = user_msg_cursor.lastrowid
+                user_message_id = cursor.lastrowid
                 
                 if project_id:
-                    db.execute('UPDATE projects SET chat_count = chat_count + 1, update_time = ? WHERE id = ?',
-                              (datetime.now(), project_id))
+                    cursor.execute('UPDATE projects SET chat_count = chat_count + 1, update_time = %s WHERE id = %s', (datetime.now(), project_id))
                 
                 db.commit()
                 logger.info(f"✅ 已保存用户消息: {user_message_id}")
             except Exception as e:
                 logger.error(f"❌ 保存用户消息失败: {str(e)}")
-                db.rollback()
+                try:
+                    if 'db' in locals():
+                        db.rollback()
+                except:
+                    pass
             
             ai_response_text = ''
             ai_message_id = None
@@ -894,17 +1011,29 @@ def dify_proxy():
                                             logger.info(f"✅ 收到消息结束事件")
                                             if not ai_message_id:
                                                 try:
-                                                    ai_msg_cursor = db.execute('''
+                                                    db_save = get_db()
+                                                    cursor = db_save.cursor()
+
+                                                    cursor.execute('''
                                                         INSERT INTO chat_messages 
                                                         (project_id, user_id, chat_id, role, content, power_cost)
-                                                        VALUES (?, ?, ?, ?, ?, ?)
+                                                        VALUES (%s, %s, %s, %s, %s, %s)
                                                     ''', (project_id, user_id, conversation_id, 'assistant', ai_response_text, 0))
-                                                    ai_message_id = ai_msg_cursor.lastrowid
-                                                    db.commit()
+                                                    ai_message_id = cursor.lastrowid
+                                                    db_save.commit()
                                                     logger.info(f"✅ 已保存AI消息: {ai_message_id}, 长度: {len(ai_response_text)}")
+                                                    try:
+                                                        db_save.close()
+                                                    except:
+                                                        pass
                                                 except Exception as e:
                                                     logger.error(f"❌ 保存AI消息失败: {str(e)}")
-                                                    db.rollback()
+                                                    try:
+                                                        if 'db_save' in locals():
+                                                            db_save.rollback()
+                                                            db_save.close()
+                                                    except:
+                                                        pass
                                     except json.JSONDecodeError:
                                         continue
                         except UnicodeDecodeError:
@@ -918,21 +1047,29 @@ def dify_proxy():
             finally:
                 if not ai_message_id and ai_response_text:
                     try:
-                        ai_msg_cursor = db.execute('''
+                        db_final = get_db()
+                        cursor = db_final.cursor()
+
+                        cursor.execute('''
                             INSERT INTO chat_messages 
                             (project_id, user_id, chat_id, role, content, power_cost)
-                            VALUES (?, ?, ?, ?, ?, ?)
+                            VALUES (%s, %s, %s, %s, %s, %s)
                         ''', (project_id, user_id, conversation_id, 'assistant', ai_response_text, 0))
-                        ai_message_id = ai_msg_cursor.lastrowid
-                        db.commit()
+                        ai_message_id = cursor.lastrowid
+                        db_final.commit()
                         logger.info(f"✅ 流结束时保存AI消息: {ai_message_id}")
+                        try:
+                            db_final.close()
+                        except:
+                            pass
                     except Exception as e:
                         logger.error(f"❌ 保存AI消息失败: {str(e)}")
-                        db.rollback()
-                try:
-                    db.close()
-                except:
-                    pass
+                        try:
+                            if 'db_final' in locals():
+                                db_final.rollback()
+                                db_final.close()
+                        except:
+                            pass
         
         logger.info(f"========== Dify Proxy 响应开始 ==========")
         
@@ -969,7 +1106,8 @@ def verify_invite_code():
         if existing_user['status'] == 'disabled':
             return jsonify({'status': 'error', 'message': '该账户已被禁用'}), 400
         
-        db.execute('UPDATE users SET last_login = ? WHERE id = ?', (datetime.now(), existing_user['id']))
+        cursor = db.cursor()
+        cursor.execute('UPDATE users SET last_login = %s WHERE id = %s', (datetime.now(), existing_user['id']))
         db.commit()
         
         return jsonify({
@@ -979,7 +1117,9 @@ def verify_invite_code():
             'is_new_user': False
         })
     
-    code_row = db.execute('SELECT * FROM invite_codes WHERE code = ?', (invite_code,)).fetchone()
+    cursor = db.cursor()
+    cursor.execute('SELECT * FROM invite_codes WHERE code = %s', (invite_code,))
+    code_row = cursor.fetchone()
     
     if not code_row:
         return jsonify({'status': 'error', 'message': '无效的邀请码，请联系管理员获取'}), 400
@@ -991,8 +1131,8 @@ def verify_invite_code():
     
     user_id = create_user(invite_code, compute_power)
     
-    db.execute('UPDATE invite_codes SET status = ?, used_at = ?, current_uses = current_uses + 1 WHERE code = ?',
-               ('used', datetime.now(), invite_code))
+    cursor = db.cursor()
+    cursor.execute('UPDATE invite_codes SET status = %s, used_at = %s, current_uses = current_uses + 1 WHERE code = %s', ('used', datetime.now(), invite_code))
     db.commit()
     
     add_compute_power(user_id, 0, 'init', f'用户注册，初始算力{compute_power}')
@@ -1015,8 +1155,12 @@ def get_user_info():
         return jsonify({'status': 'error', 'message': '用户不存在'}), 404
     
     db = get_db()
-    project_count = db.execute('SELECT COUNT(*) as count FROM projects WHERE user_id = ?', (user['id'],)).fetchone()['count']
-    image_count = db.execute('SELECT COUNT(*) as count FROM generation_records WHERE user_id = ?', (user['id'],)).fetchone()['count']
+    cursor = db.cursor()
+    cursor.execute('SELECT COUNT(*) as count FROM projects WHERE user_id = %s', (user['id'],))
+    project_count = cursor.fetchone()['count']
+    cursor = db.cursor()
+    cursor.execute('SELECT COUNT(*) as count FROM generation_records WHERE user_id = %s', (user['id'],))
+    image_count = cursor.fetchone()['count']
     
     return jsonify({
         'status': 'success',
@@ -1094,16 +1238,20 @@ def get_power_logs():
     offset = (page - 1) * page_size
     
     db = get_db()
-    logs = db.execute('''
+    cursor = db.cursor()
+    cursor.execute('''
         SELECT cpl.*, p.title as project_title
         FROM compute_power_logs cpl
         LEFT JOIN projects p ON cpl.project_id = p.id
-        WHERE cpl.user_id = ?
+        WHERE cpl.user_id = %s
         ORDER BY cpl.created_at DESC
-        LIMIT ? OFFSET ?
-    ''', (user_id, page_size, offset)).fetchall()
+        LIMIT %s OFFSET %s
+    ''', (user_id, page_size, offset))
+    logs = cursor.fetchall()
     
-    total = db.execute('SELECT COUNT(*) as count FROM compute_power_logs WHERE user_id = ?', (user_id,)).fetchone()['count']
+    cursor = db.cursor()
+    cursor.execute('SELECT COUNT(*) as count FROM compute_power_logs WHERE user_id = %s', (user_id,))
+    total = cursor.fetchone()['count']
     
     return jsonify({
         'status': 'success',
@@ -1126,14 +1274,16 @@ def get_projects():
         return jsonify({'status': 'success', 'projects': []})
     
     db = get_db()
-    projects = db.execute('''
+    cursor = db.cursor()
+    cursor.execute('''
         SELECT p.*, 
                (SELECT COUNT(*) FROM generation_records WHERE project_id = p.id) as image_count,
                (SELECT COUNT(*) FROM chat_messages WHERE project_id = p.id) as chat_count
         FROM projects p
-        WHERE p.user_id = ? AND p.status != 'deleted'
+        WHERE p.user_id = %s AND p.status != 'deleted'
         ORDER BY p.update_time DESC
-    ''', (user_id,)).fetchall()
+    ''', (user_id,))
+    projects = cursor.fetchall()
     
     return jsonify({
         'status': 'success',
@@ -1156,9 +1306,11 @@ def create_project():
     user_id = get_or_create_user(invite_code)
     
     db = get_db()
-    cursor = db.execute('''
+    cursor = db.cursor()
+
+    cursor.execute('''
         INSERT INTO projects (user_id, title, description, cover_image)
-        VALUES (?, ?, ?, ?)
+        VALUES (%s, %s, %s, %s)
     ''', (user_id, title.strip(), description, cover_image))
     db.commit()
     
@@ -1173,7 +1325,9 @@ def get_project(project_id):
     invite_code = request.args.get('invite_code')
     
     db = get_db()
-    project = db.execute('SELECT * FROM projects WHERE id = ? AND status != "deleted"', (project_id,)).fetchone()
+    cursor = db.cursor()
+    cursor.execute('SELECT * FROM projects WHERE id = %s AND status != "deleted"', (project_id,))
+    project = cursor.fetchone()
     
     if not project:
         return jsonify({'status': 'error', 'message': '项目不存在'}), 404
@@ -1183,22 +1337,26 @@ def get_project(project_id):
         if user_id and project['user_id'] != user_id:
             return jsonify({'status': 'error', 'message': '无权访问此项目'}), 403
     
-    generation_records = db.execute('''
+    cursor = db.cursor()
+    cursor.execute('''
         SELECT * FROM generation_records 
-        WHERE project_id = ? 
+        WHERE project_id = %s 
         ORDER BY create_time DESC
         LIMIT 50
-    ''', (project_id,)).fetchall()
+    ''', (project_id,))
+    generation_records = cursor.fetchall()
     
-    chat_messages = db.execute('''
+    cursor = db.cursor()
+    cursor.execute('''
         SELECT * FROM chat_messages 
-        WHERE project_id = ? 
+        WHERE project_id = %s 
         ORDER BY create_time ASC
-    ''', (project_id,)).fetchall()
+    ''', (project_id,))
+    chat_messages = cursor.fetchall()
     
     return jsonify({
         'status': 'success',
-        'project': dict(project),
+        'project': project if isinstance(project, dict) else dict(project),
         'generation_records': [dict(r) for r in generation_records],
         'chat_messages': [dict(m) for m in chat_messages]
     })
@@ -1208,7 +1366,9 @@ def update_project(project_id):
     data = request.json
     db = get_db()
     
-    project = db.execute('SELECT * FROM projects WHERE id = ? AND status != "deleted"', (project_id,)).fetchone()
+    cursor = db.cursor()
+    cursor.execute('SELECT * FROM projects WHERE id = %s AND status != "deleted"', (project_id,))
+    project = cursor.fetchone()
     if not project:
         return jsonify({'status': 'error', 'message': '项目不存在'}), 404
     
@@ -1216,21 +1376,22 @@ def update_project(project_id):
     values = []
     
     if 'title' in data:
-        updates.append('title = ?')
+        updates.append('title = %s')
         values.append(data['title'])
     if 'description' in data:
-        updates.append('description = ?')
+        updates.append('description = %s')
         values.append(data['description'])
     if 'cover_image' in data:
-        updates.append('cover_image = ?')
+        updates.append('cover_image = %s')
         values.append(data['cover_image'])
     
     if updates:
-        updates.append('update_time = ?')
+        updates.append('update_time = %s')
         values.append(datetime.now())
         values.append(project_id)
         
-        db.execute(f'UPDATE projects SET {", ".join(updates)} WHERE id = ?', values)
+        cursor = db.cursor()
+        cursor.execute(f'UPDATE projects SET {", ".join(updates)} WHERE id = %s', values)
         db.commit()
     
     return jsonify({'status': 'success', 'message': '项目更新成功'})
@@ -1239,11 +1400,14 @@ def update_project(project_id):
 def delete_project(project_id):
     db = get_db()
     
-    project = db.execute('SELECT * FROM projects WHERE id = ?', (project_id,)).fetchone()
+    cursor = db.cursor()
+    cursor.execute('SELECT * FROM projects WHERE id = %s', (project_id,))
+    project = cursor.fetchone()
     if not project:
         return jsonify({'status': 'error', 'message': '项目不存在'}), 404
     
-    db.execute('UPDATE projects SET status = "deleted" WHERE id = ?', (project_id,))
+    cursor = db.cursor()
+    cursor.execute('UPDATE projects SET status = "deleted" WHERE id = %s', (project_id,))
     db.commit()
     
     return jsonify({'status': 'success', 'message': '项目已删除'})
@@ -1254,8 +1418,9 @@ def generate_image():
     invite_code = data.get('invite_code')
     project_id = data.get('project_id')
     prompt = data.get('prompt')
+    reference_image = data.get('reference_image')
 
-    logger.info(f"收到生图请求 - prompt: {prompt}, invite_code: {invite_code}, project_id: {project_id}")
+    logger.info(f"收到生图请求 - prompt: {prompt}, invite_code: {invite_code}, project_id: {project_id}, has_reference: {bool(reference_image)}")
 
     if not prompt:
         logger.warning("生图请求失败: 未提供提示词")
@@ -1289,6 +1454,9 @@ def generate_image():
         "width": data.get('width', 1024),
         "height": data.get('height', 1024)
     }
+    
+    if reference_image:
+        params["binary_data_base64"] = [extract_base64(reference_image)]
 
     try:
         logger.info(f"Submitting task for prompt: {prompt}")
@@ -1333,23 +1501,37 @@ def generate_image():
                         image_urls.append(img)
                     
                     db = get_db()
-                    cursor = db.execute('''
+                    cursor = db.cursor()
+
+                    # 存储精简版参数，不包含base64图片数据
+                    storage_params = {
+                        "req_key": params.get("req_key"),
+                        "prompt": params.get("prompt"),
+                        "width": params.get("width"),
+                        "height": params.get("height"),
+                        "has_reference_image": bool(reference_image)
+                    }
+
+                    cursor.execute('''
                         INSERT INTO generation_records 
                         (project_id, user_id, type, prompt, image_url, image_width, image_height, model_version, params, task_id, power_cost)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     ''', (project_id, user_id, 'generate', prompt, 
                           image_urls[0] if image_urls else None,
                           data.get('width', 1024), data.get('height', 1024),
-                          'v4.0', json.dumps(params), task_id, power_cost))
+                          'v4.0', json.dumps(storage_params), task_id, power_cost))
                     record_id = cursor.lastrowid
                     
                     if project_id:
-                        db.execute('UPDATE projects SET image_count = image_count + 1, update_time = ? WHERE id = ?',
-                                   (datetime.now(), project_id))
+                        cursor = db.cursor()
+                        cursor.execute('UPDATE projects SET image_count = image_count + 1, update_time = %s WHERE id = %s', (datetime.now(), project_id))
                     
-                    db.execute('''UPDATE compute_power_logs SET record_id = ? WHERE id = (
-                        SELECT id FROM compute_power_logs WHERE user_id = ? AND operation_type = 'generate' 
-                        ORDER BY created_at DESC LIMIT 1
+                    cursor = db.cursor()
+                    cursor.execute('''UPDATE compute_power_logs SET record_id = %s WHERE id = (
+                        SELECT t.id FROM (
+                            SELECT id FROM compute_power_logs WHERE user_id = %s AND operation_type = 'generate' 
+                            ORDER BY created_at DESC LIMIT 1
+                        ) AS t
                     )''', (record_id, user_id))
                     db.commit()
                     
@@ -1414,9 +1596,12 @@ def inpaint_image():
             'power_current': remaining
         }), 400
 
+    clean_image_base64 = extract_base64(image_base64)
+    clean_mask_base64 = extract_base64(mask_base64)
+
     params = {
         "req_key": "jimeng_image2image_dream_inpaint",
-        "binary_data_base64": [image_base64, mask_base64],
+        "binary_data_base64": [clean_image_base64, clean_mask_base64],
         "prompt": prompt or "修改图片指定区域",
     }
 
@@ -1463,18 +1648,28 @@ def inpaint_image():
                         image_urls.append(img)
                     
                     db = get_db()
-                    cursor = db.execute('''
+                    cursor = db.cursor()
+
+                    # 存储精简版参数，不包含base64图片数据
+                    storage_params = {
+                        "req_key": params.get("req_key"),
+                        "prompt": params.get("prompt"),
+                        "has_image": True,
+                        "has_mask": True
+                    }
+
+                    cursor.execute('''
                         INSERT INTO generation_records 
                         (project_id, user_id, type, prompt, image_url, params, task_id, power_cost)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                     ''', (project_id, user_id, 'inpaint', prompt, 
                           image_urls[0] if image_urls else None,
-                          json.dumps(params), task_id, power_cost))
+                          json.dumps(storage_params), task_id, power_cost))
                     record_id = cursor.lastrowid
                     
                     if project_id:
-                        db.execute('UPDATE projects SET image_count = image_count + 1, update_time = ? WHERE id = ?',
-                                   (datetime.now(), project_id))
+                        cursor = db.cursor()
+                        cursor.execute('UPDATE projects SET image_count = image_count + 1, update_time = %s WHERE id = %s', (datetime.now(), project_id))
                     db.commit()
                     
                     return jsonify({
@@ -1533,7 +1728,7 @@ def extend_image():
 
     params = {
         "req_key": "jimeng_i2i_v30",
-        "binary_data_base64": [image_base64],
+        "binary_data_base64": [extract_base64(image_base64)],
         "prompt": prompt or "扩展图像，保持原有风格和质量",
         "width": data.get('width', 2048),
         "height": data.get('height', 2048)
@@ -1581,19 +1776,30 @@ def extend_image():
                         image_urls.append(img)
                     
                     db = get_db()
-                    cursor = db.execute('''
+                    cursor = db.cursor()
+
+                    # 存储精简版参数，不包含base64图片数据
+                    storage_params = {
+                        "req_key": params.get("req_key"),
+                        "prompt": params.get("prompt"),
+                        "width": params.get("width"),
+                        "height": params.get("height"),
+                        "has_image": True
+                    }
+
+                    cursor.execute('''
                         INSERT INTO generation_records 
                         (project_id, user_id, type, prompt, image_url, image_width, image_height, params, task_id, power_cost)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     ''', (project_id, user_id, 'extend', prompt, 
                           image_urls[0] if image_urls else None,
                           data.get('width', 2048), data.get('height', 2048),
-                          json.dumps(params), task_id, power_cost))
+                          json.dumps(storage_params), task_id, power_cost))
                     record_id = cursor.lastrowid
                     
                     if project_id:
-                        db.execute('UPDATE projects SET image_count = image_count + 1, update_time = ? WHERE id = ?',
-                                   (datetime.now(), project_id))
+                        cursor = db.cursor()
+                        cursor.execute('UPDATE projects SET image_count = image_count + 1, update_time = %s WHERE id = %s', (datetime.now(), project_id))
                     db.commit()
                     
                     return jsonify({
@@ -1651,7 +1857,7 @@ def super_resolution():
 
     params = {
         "req_key": "jimeng_i2i_seed3_tilesr_cvtob",
-        "binary_data_base64": [image_base64],
+        "binary_data_base64": [extract_base64(image_base64)],
         "resolution": data.get('resolution', '4k')
     }
 
@@ -1697,18 +1903,27 @@ def super_resolution():
                         image_urls.append(img)
                     
                     db = get_db()
-                    cursor = db.execute('''
+                    cursor = db.cursor()
+
+                    # 存储精简版参数，不包含base64图片数据
+                    storage_params = {
+                        "req_key": params.get("req_key"),
+                        "resolution": params.get("resolution"),
+                        "has_image": True
+                    }
+
+                    cursor.execute('''
                         INSERT INTO generation_records 
                         (project_id, user_id, type, image_url, params, task_id, power_cost)
-                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s)
                     ''', (project_id, user_id, 'super_resolution', 
                           image_urls[0] if image_urls else None,
-                          json.dumps(params), task_id, power_cost))
+                          json.dumps(storage_params), task_id, power_cost))
                     record_id = cursor.lastrowid
                     
                     if project_id:
-                        db.execute('UPDATE projects SET image_count = image_count + 1, update_time = ? WHERE id = ?',
-                                   (datetime.now(), project_id))
+                        cursor = db.cursor()
+                        cursor.execute('UPDATE projects SET image_count = image_count + 1, update_time = %s WHERE id = %s', (datetime.now(), project_id))
                     db.commit()
                     
                     return jsonify({
@@ -1752,24 +1967,28 @@ def get_records():
         return jsonify({'status': 'success', 'records': [], 'total': 0})
     
     db = get_db()
-    query = 'SELECT * FROM generation_records WHERE user_id = ?'
+    query = 'SELECT * FROM generation_records WHERE user_id = %s'
     params = [user_id]
     
     if project_id:
-        query += ' AND project_id = ?'
+        query += ' AND project_id = %s'
         params.append(project_id)
     
     if record_type:
-        query += ' AND type = ?'
+        query += ' AND type = %s'
         params.append(record_type)
     
     count_query = query.replace('SELECT *', 'SELECT COUNT(*) as count')
-    total = db.execute(count_query, params).fetchone()['count']
+    cursor = db.cursor()
+    cursor.execute(count_query, params)
+    total = cursor.fetchone()['count']
     
-    query += ' ORDER BY create_time DESC LIMIT ? OFFSET ?'
+    query += ' ORDER BY create_time DESC LIMIT %s OFFSET %s'
     params.extend([page_size, (page - 1) * page_size])
     
-    records = db.execute(query, params).fetchall()
+    cursor = db.cursor()
+    cursor.execute(query, params)
+    records = cursor.fetchall()
     
     records_list = []
     for r in records:
@@ -1789,7 +2008,9 @@ def get_records():
 @app.route('/api/records/<int:record_id>', methods=['GET'])
 def get_record(record_id):
     db = get_db()
-    record = db.execute('SELECT * FROM generation_records WHERE id = ?', (record_id,)).fetchone()
+    cursor = db.cursor()
+    cursor.execute('SELECT * FROM generation_records WHERE id = %s', (record_id,))
+    record = cursor.fetchone()
     
     if not record:
         return jsonify({'status': 'error', 'message': '记录不存在'}), 404
@@ -1806,15 +2027,19 @@ def get_record(record_id):
 @app.route('/api/records/<int:record_id>', methods=['DELETE'])
 def delete_record(record_id):
     db = get_db()
-    record = db.execute('SELECT * FROM generation_records WHERE id = ?', (record_id,)).fetchone()
+    cursor = db.cursor()
+    cursor.execute('SELECT * FROM generation_records WHERE id = %s', (record_id,))
+    record = cursor.fetchone()
     
     if not record:
         return jsonify({'status': 'error', 'message': '记录不存在'}), 404
     
     if record['project_id']:
-        db.execute('UPDATE projects SET image_count = image_count - 1 WHERE id = ?', (record['project_id'],))
+        cursor = db.cursor()
+        cursor.execute('UPDATE projects SET image_count = image_count - 1 WHERE id = %s', (record['project_id'],))
     
-    db.execute('DELETE FROM generation_records WHERE id = ?', (record_id,))
+    cursor = db.cursor()
+    cursor.execute('DELETE FROM generation_records WHERE id = %s', (record_id,))
     db.commit()
     
     return jsonify({'status': 'success', 'message': '记录已删除'})
@@ -1833,20 +2058,22 @@ def get_chat_messages():
         return jsonify({'status': 'success', 'messages': []})
     
     db = get_db()
-    query = 'SELECT * FROM chat_messages WHERE user_id = ?'
+    query = 'SELECT * FROM chat_messages WHERE user_id = %s'
     params = [user_id]
     
     if project_id:
-        query += ' AND project_id = ?'
+        query += ' AND project_id = %s'
         params.append(project_id)
     
     if chat_id:
-        query += ' AND chat_id = ?'
+        query += ' AND chat_id = %s'
         params.append(chat_id)
     
     query += ' ORDER BY create_time ASC'
     
-    messages = db.execute(query, params).fetchall()
+    cursor = db.cursor()
+    cursor.execute(query, params)
+    messages = cursor.fetchall()
     
     return jsonify({
         'status': 'success',
@@ -1876,16 +2103,18 @@ def save_chat_message():
         }), 400
     
     db = get_db()
-    cursor = db.execute('''
+    cursor = db.cursor()
+
+    cursor.execute('''
         INSERT INTO chat_messages 
         (project_id, user_id, chat_id, role, content, power_cost)
-        VALUES (?, ?, ?, ?, ?, ?)
+        VALUES (%s, %s, %s, %s, %s, %s)
     ''', (data.get('project_id'), user_id, data.get('chat_id'),
           data.get('role'), data.get('content'), power_cost))
     
     if data.get('project_id'):
-        db.execute('UPDATE projects SET chat_count = chat_count + 1, update_time = ? WHERE id = ?',
-                   (datetime.now(), data.get('project_id')))
+        cursor = db.cursor()
+        cursor.execute('UPDATE projects SET chat_count = chat_count + 1, update_time = %s WHERE id = %s', (datetime.now(), data.get('project_id')))
     
     db.commit()
     
@@ -1909,16 +2138,24 @@ def get_stats():
     
     db = get_db()
     
-    project_count = db.execute('SELECT COUNT(*) as count FROM projects WHERE user_id = ? AND status != "deleted"', (user['id'],)).fetchone()['count']
-    image_count = db.execute('SELECT COUNT(*) as count FROM generation_records WHERE user_id = ?', (user['id'],)).fetchone()['count']
-    chat_count = db.execute('SELECT COUNT(*) as count FROM chat_messages WHERE user_id = ?', (user['id'],)).fetchone()['count']
+    cursor = db.cursor()
+    cursor.execute('SELECT COUNT(*) as count FROM projects WHERE user_id = %s AND status != "deleted"', (user['id'],))
+    project_count = cursor.fetchone()['count']
+    cursor = db.cursor()
+    cursor.execute('SELECT COUNT(*) as count FROM generation_records WHERE user_id = %s', (user['id'],))
+    image_count = cursor.fetchone()['count']
+    cursor = db.cursor()
+    cursor.execute('SELECT COUNT(*) as count FROM chat_messages WHERE user_id = %s', (user['id'],))
+    chat_count = cursor.fetchone()['count']
     
     today_start = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
-    today_power_used = db.execute('''
+    cursor = db.cursor()
+    cursor.execute('''
         SELECT COALESCE(SUM(ABS(power_change)), 0) as total 
         FROM compute_power_logs 
-        WHERE user_id = ? AND power_change < 0 AND created_at >= ?
-    ''', (user['id'], today_start)).fetchone()['total']
+        WHERE user_id = %s AND power_change < 0 AND created_at >= %s
+    ''', (user['id'], today_start))
+    today_power_used = cursor.fetchone()['total']
     
     return jsonify({
         'status': 'success',
@@ -1972,29 +2209,40 @@ DEFAULT_COVER_IMAGES = [
 @app.route('/api/works', methods=['GET'])
 def get_public_works():
     try:
-        conn = sqlite3.connect(DATABASE, check_same_thread=False)
-        conn.row_factory = sqlite3.Row
+        conn = get_db()
         cursor = conn.cursor()
         
-        cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='ip_works'")
-        if not cursor.fetchone():
-            logger.error("Table 'ip_works' does not exist in database")
-            conn.close()
-            return jsonify({
-                'code': 404,
-                'msg': 'IP works table does not exist. Please restart the application to initialize the database.',
-                'data': {'list': [], 'total': 0}
-            }), 404
+        if DB_TYPE == 'mysql':
+            cursor.execute("SHOW TABLES LIKE 'ip_works'")
+            if not cursor.fetchone():
+                logger.error("Table 'ip_works' does not exist in database")
+                conn.close()
+                return jsonify({
+                    'code': 404,
+                    'msg': 'IP works table does not exist. Please restart the application to initialize the database.',
+                    'data': {'list': [], 'total': 0}
+                }), 404
+        else:
+            cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='ip_works'")
+            if not cursor.fetchone():
+                logger.error("Table 'ip_works' does not exist in database")
+                conn.close()
+                return jsonify({
+                    'code': 404,
+                    'msg': 'IP works table does not exist. Please restart the application to initialize the database.',
+                    'data': {'list': [], 'total': 0}
+                }), 404
         
-        works = cursor.execute('''
+        cursor.execute('''
             SELECT * FROM ip_works
             WHERE status = 'active'
             ORDER BY created_at DESC
-        ''').fetchall()
+        ''')
+        works = cursor.fetchall()
         
         works_list = []
         for idx, work in enumerate(works):
-            work_dict = dict(work)
+            work_dict = work if isinstance(work, dict) else work if isinstance(work, dict) else dict(work)
             image_url = work_dict.get('image', '').strip() if work_dict.get('image') else ''
 
             if not image_url or image_url == '' or not is_valid_image_url(image_url):
@@ -2114,18 +2362,17 @@ def update_work_image(work_id):
         if not is_valid_image_url(image_url):
             return jsonify({'status': 'error', 'message': '无效的图片URL'}), 400
         
-        conn = sqlite3.connect(DATABASE, check_same_thread=False)
+        conn = get_db()
         cursor = conn.cursor()
         
-        cursor.execute('SELECT * FROM ip_works WHERE id = ?', (work_id,))
+        cursor.execute('SELECT * FROM ip_works WHERE id = %s', (work_id,))
         work = cursor.fetchone()
         
         if not work:
             conn.close()
             return jsonify({'status': 'error', 'message': '作品不存在'}), 404
         
-        cursor.execute('UPDATE ip_works SET image = ?, updated_at = ? WHERE id = ?', 
-                      (image_url, datetime.now(), work_id))
+        cursor.execute('UPDATE ip_works SET image = %s, updated_at = %s WHERE id = %s', (image_url, datetime.now(), work_id))
         conn.commit()
         conn.close()
         
@@ -2142,8 +2389,7 @@ def update_work_image(work_id):
 def get_orders():
     """获取所有订单"""
     try:
-        conn = sqlite3.connect(DATABASE, check_same_thread=False)
-        conn.row_factory = sqlite3.Row
+        conn = get_db()
         cursor = conn.cursor()
         
         cursor.execute('''
@@ -2154,7 +2400,7 @@ def get_orders():
         
         orders_list = []
         for order in orders:
-            order_dict = dict(order)
+            order_dict = order if isinstance(order, dict) else dict(order)
             order_dict['id'] = order['id']
             
             image_url = order_dict.get('image', '').strip() if order_dict.get('image') else ''
@@ -2194,8 +2440,7 @@ def get_orders():
 def get_featured_works():
     """获取推荐作品，用于首页广告位"""
     try:
-        conn = sqlite3.connect(DATABASE, check_same_thread=False)
-        conn.row_factory = sqlite3.Row
+        conn = get_db()
         cursor = conn.cursor()
         
         cursor.execute('''
@@ -2211,14 +2456,14 @@ def get_featured_works():
                 SELECT * FROM ip_works
                 WHERE status = 'active'
                 ORDER BY created_at DESC
-                LIMIT ?
+                LIMIT %s
             ''', (3 - len(works),))
             additional_works = cursor.fetchall()
             works = list(works) + list(additional_works)
         
         works_list = []
         for idx, work in enumerate(works):
-            work_dict = dict(work)
+            work_dict = work if isinstance(work, dict) else dict(work)
             image_url = work_dict.get('image', '').strip() if work_dict.get('image') else ''
 
             if not image_url or not is_valid_image_url(image_url):
@@ -2273,12 +2518,12 @@ def create_order():
         if isinstance(tags, list):
             tags = json.dumps(tags, ensure_ascii=False)
         
-        conn = sqlite3.connect(DATABASE, check_same_thread=False)
+        conn = get_db()
         cursor = conn.cursor()
         
         cursor.execute('''
             INSERT INTO orders (user_id, title, image, qrcode, price, deadline, status, tags, description, contact_info, min_profit, share_ratio, power_subsidy, period)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         ''', (user_id, title, image, qrcode, price, deadline, status, tags, description, contact_info, min_profit, share_ratio, power_subsidy, period))
         
         order_id = cursor.lastrowid
@@ -2300,10 +2545,10 @@ def update_order(order_id):
     try:
         data = request.get_json()
         
-        conn = sqlite3.connect(DATABASE, check_same_thread=False)
+        conn = get_db()
         cursor = conn.cursor()
         
-        cursor.execute('SELECT * FROM orders WHERE id = ?', (order_id,))
+        cursor.execute('SELECT * FROM orders WHERE id = %s', (order_id,))
         order = cursor.fetchone()
         
         if not order:
@@ -2329,11 +2574,11 @@ def update_order(order_id):
         
         cursor.execute('''
             UPDATE orders SET 
-                title = ?, image = ?, qrcode = ?, price = ?, deadline = ?, 
-                status = ?, tags = ?, description = ?, contact_info = ?,
-                min_profit = ?, share_ratio = ?, power_subsidy = ?, period = ?,
-                updated_at = ?
-            WHERE id = ?
+                title = %s, image = %s, qrcode = %s, price = %s, deadline = %s, 
+                status = %s, tags = %s, description = %s, contact_info = %s,
+                min_profit = %s, share_ratio = %s, power_subsidy = %s, period = %s,
+                updated_at = %s
+            WHERE id = %s
         ''', (title, image, qrcode, price, deadline, status, tags, description, contact_info,
               min_profit, share_ratio, power_subsidy, period, datetime.now(), order_id))
         
@@ -2352,17 +2597,17 @@ def update_order(order_id):
 def delete_order(order_id):
     """删除订单"""
     try:
-        conn = sqlite3.connect(DATABASE, check_same_thread=False)
+        conn = get_db()
         cursor = conn.cursor()
         
-        cursor.execute('SELECT * FROM orders WHERE id = ?', (order_id,))
+        cursor.execute('SELECT * FROM orders WHERE id = %s', (order_id,))
         order = cursor.fetchone()
         
         if not order:
             conn.close()
             return jsonify({'status': 'error', 'message': '订单不存在'}), 404
         
-        cursor.execute('DELETE FROM orders WHERE id = ?', (order_id,))
+        cursor.execute('DELETE FROM orders WHERE id = %s', (order_id,))
         conn.commit()
         conn.close()
         
@@ -2380,8 +2625,7 @@ def get_advertisements():
     try:
         status = request.args.get('status', 'published')
         
-        conn = sqlite3.connect(DATABASE, check_same_thread=False)
-        conn.row_factory = sqlite3.Row
+        conn = get_db()
         cursor = conn.cursor()
         
         if status == 'all':
@@ -2392,14 +2636,14 @@ def get_advertisements():
         else:
             cursor.execute('''
                 SELECT * FROM advertisements 
-                WHERE status = ?
+                WHERE status = %s
                 ORDER BY sort_order ASC, created_at DESC
             ''', (status,))
         
         ads = cursor.fetchall()
         ads_list = []
         for ad in ads:
-            ad_dict = dict(ad)
+            ad_dict = ad if isinstance(ad, dict) else dict(ad)
             if ad_dict.get('image'):
                 ad_dict['image'] = convert_image_url(ad_dict['image'])
             ads_list.append(ad_dict)
@@ -2432,12 +2676,12 @@ def create_advertisement():
         status = data.get('status', 'draft')
         sort_order = data.get('sort_order', 0)
         
-        conn = sqlite3.connect(DATABASE, check_same_thread=False)
+        conn = get_db()
         cursor = conn.cursor()
         
         cursor.execute('''
             INSERT INTO advertisements (title, image, link_url, status, sort_order, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
         ''', (title, image, link_url, status, sort_order, datetime.now(), datetime.now()))
         
         ad_id = cursor.lastrowid
@@ -2462,10 +2706,10 @@ def update_advertisement(ad_id):
         if not data:
             return jsonify({'status': 'error', 'message': '缺少广告数据'}), 400
         
-        conn = sqlite3.connect(DATABASE, check_same_thread=False)
+        conn = get_db()
         cursor = conn.cursor()
         
-        cursor.execute('SELECT * FROM advertisements WHERE id = ?', (ad_id,))
+        cursor.execute('SELECT * FROM advertisements WHERE id = %s', (ad_id,))
         ad = cursor.fetchone()
         
         if not ad:
@@ -2480,8 +2724,8 @@ def update_advertisement(ad_id):
         
         cursor.execute('''
             UPDATE advertisements 
-            SET title = ?, image = ?, link_url = ?, status = ?, sort_order = ?, updated_at = ?
-            WHERE id = ?
+            SET title = %s, image = %s, link_url = %s, status = %s, sort_order = %s, updated_at = %s
+            WHERE id = %s
         ''', (title, image, link_url, status, sort_order, datetime.now(), ad_id))
         
         conn.commit()
@@ -2499,17 +2743,17 @@ def update_advertisement(ad_id):
 def delete_advertisement(ad_id):
     """删除广告位"""
     try:
-        conn = sqlite3.connect(DATABASE, check_same_thread=False)
+        conn = get_db()
         cursor = conn.cursor()
         
-        cursor.execute('SELECT * FROM advertisements WHERE id = ?', (ad_id,))
+        cursor.execute('SELECT * FROM advertisements WHERE id = %s', (ad_id,))
         ad = cursor.fetchone()
         
         if not ad:
             conn.close()
             return jsonify({'status': 'error', 'message': '广告位不存在'}), 404
         
-        cursor.execute('DELETE FROM advertisements WHERE id = ?', (ad_id,))
+        cursor.execute('DELETE FROM advertisements WHERE id = %s', (ad_id,))
         conn.commit()
         conn.close()
         
@@ -2525,10 +2769,10 @@ def delete_advertisement(ad_id):
 def publish_advertisement(ad_id):
     """发布广告位"""
     try:
-        conn = sqlite3.connect(DATABASE, check_same_thread=False)
+        conn = get_db()
         cursor = conn.cursor()
         
-        cursor.execute('SELECT * FROM advertisements WHERE id = ?', (ad_id,))
+        cursor.execute('SELECT * FROM advertisements WHERE id = %s', (ad_id,))
         ad = cursor.fetchone()
         
         if not ad:
@@ -2537,8 +2781,8 @@ def publish_advertisement(ad_id):
         
         cursor.execute('''
             UPDATE advertisements 
-            SET status = 'published', updated_at = ?
-            WHERE id = ?
+            SET status = 'published', updated_at = %s
+            WHERE id = %s
         ''', (datetime.now(), ad_id))
         
         conn.commit()
@@ -2556,10 +2800,10 @@ def publish_advertisement(ad_id):
 def unpublish_advertisement(ad_id):
     """下架广告位"""
     try:
-        conn = sqlite3.connect(DATABASE, check_same_thread=False)
+        conn = get_db()
         cursor = conn.cursor()
         
-        cursor.execute('SELECT * FROM advertisements WHERE id = ?', (ad_id,))
+        cursor.execute('SELECT * FROM advertisements WHERE id = %s', (ad_id,))
         ad = cursor.fetchone()
         
         if not ad:
@@ -2568,8 +2812,8 @@ def unpublish_advertisement(ad_id):
         
         cursor.execute('''
             UPDATE advertisements 
-            SET status = 'unpublished', updated_at = ?
-            WHERE id = ?
+            SET status = 'unpublished', updated_at = %s
+            WHERE id = %s
         ''', (datetime.now(), ad_id))
         
         conn.commit()
@@ -2594,7 +2838,7 @@ def reorder_advertisements():
         
         orders = data['orders']
         
-        conn = sqlite3.connect(DATABASE, check_same_thread=False)
+        conn = get_db()
         cursor = conn.cursor()
         
         for order_data in orders:
@@ -2604,8 +2848,8 @@ def reorder_advertisements():
             if ad_id is not None and sort_order is not None:
                 cursor.execute('''
                     UPDATE advertisements 
-                    SET sort_order = ?, updated_at = ?
-                    WHERE id = ?
+                    SET sort_order = %s, updated_at = %s
+                    WHERE id = %s
                 ''', (sort_order, datetime.now(), ad_id))
         
         conn.commit()
@@ -2687,8 +2931,7 @@ def get_admin_invite_codes():
     
     if DB_TYPE == 'mysql':
         cursor.execute('''
-            SELECT ic.*, 
-                   (SELECT COUNT(*) FROM users WHERE invite_code = ic.code) as use_count
+            SELECT ic.*, (SELECT COUNT(*) FROM users WHERE invite_code = ic.code) as use_count
             FROM invite_codes ic
             ORDER BY ic.created_at DESC
         ''')
@@ -2701,16 +2944,11 @@ def get_admin_invite_codes():
         ''')
     
     codes = cursor.fetchall()
-    columns = [desc[0] for desc in cursor.description]
     
     if DB_TYPE == 'mysql':
-        codes_list = []
-        for code in codes:
-            code_dict = {}
-            for i, col in enumerate(columns):
-                code_dict[col] = code[i]
-            codes_list.append(code_dict)
+        codes_list = list(codes) if codes else []
     else:
+        columns = [desc[0] for desc in cursor.description]
         codes_list = [dict(zip(columns, code)) for code in codes]
     
     return jsonify({
@@ -2773,11 +3011,9 @@ def create_admin_invite_code():
         print("DEBUG: inserting into database", flush=True)
         cursor = db.cursor()
         if DB_TYPE == 'mysql':
-            cursor.execute('INSERT INTO invite_codes (code, compute_power) VALUES (%s, %s)',
-                          (code.upper(), compute_power))
+            cursor.execute('INSERT INTO invite_codes (code, compute_power) VALUES (%s, %s)', (code.upper(), compute_power))
         else:
-            cursor.execute('INSERT INTO invite_codes (code, compute_power) VALUES (?, ?)',
-                          (code.upper(), compute_power))
+            cursor.execute('INSERT INTO invite_codes (code, compute_power) VALUES (%s, %s)', (code.upper(), compute_power))
         db.commit()
         print("DEBUG: commit successful", flush=True)
         return jsonify({'code': 200, 'msg': '创建成功', 'data': {'code': code.upper()}})
@@ -2797,15 +3033,17 @@ def update_admin_invite_code(id):
     data = request.json
     db = get_db()
     
-    code = db.execute('SELECT * FROM invite_codes WHERE id = ?', (id,)).fetchone()
+    cursor = db.cursor()
+    cursor.execute('SELECT * FROM invite_codes WHERE id = %s', (id,))
+    code = cursor.fetchone()
     if not code:
         return jsonify({'code': 404, 'msg': '邀请码不存在'}), 404
     
     status = data.get('status', code['status'])
     compute_power = data.get('compute_power', code['compute_power'])
     
-    db.execute('UPDATE invite_codes SET status = ?, compute_power = ? WHERE id = ?',
-               (status, compute_power, id))
+    cursor = db.cursor()
+    cursor.execute('UPDATE invite_codes SET status = %s, compute_power = %s WHERE id = %s', (status, compute_power, id))
     db.commit()
     
     return jsonify({'code': 200, 'msg': '更新成功'})
@@ -2814,11 +3052,14 @@ def update_admin_invite_code(id):
 def delete_admin_invite_code(id):
     db = get_db()
     
-    code = db.execute('SELECT * FROM invite_codes WHERE id = ?', (id,)).fetchone()
+    cursor = db.cursor()
+    cursor.execute('SELECT * FROM invite_codes WHERE id = %s', (id,))
+    code = cursor.fetchone()
     if not code:
         return jsonify({'code': 404, 'msg': '邀请码不存在'}), 404
     
-    db.execute('DELETE FROM invite_codes WHERE id = ?', (id,))
+    cursor = db.cursor()
+    cursor.execute('DELETE FROM invite_codes WHERE id = %s', (id,))
     db.commit()
     
     return jsonify({'code': 200, 'msg': '删除成功'})
@@ -2842,11 +3083,9 @@ def batch_create_admin_invite_codes():
         code = generate_invite_code(8)
         try:
             if DB_TYPE == 'mysql':
-                cursor.execute('INSERT INTO invite_codes (code, compute_power) VALUES (%s, %s)',
-                           (code, compute_power))
+                cursor.execute('INSERT INTO invite_codes (code, compute_power) VALUES (%s, %s)', (code, compute_power))
             else:
-                cursor.execute('INSERT INTO invite_codes (code, compute_power) VALUES (?, ?)',
-                           (code, compute_power))
+                cursor.execute('INSERT INTO invite_codes (code, compute_power) VALUES (%s, %s)', (code, compute_power))
             created_codes.append(code)
         except Exception as e:
             if DB_TYPE == 'mysql':
@@ -2872,15 +3111,17 @@ def batch_create_admin_invite_codes():
 @app.route('/api/admin/works', methods=['GET'])
 def get_admin_works():
     db = get_db()
-    works = db.execute('''
+    cursor = db.cursor()
+    cursor.execute('''
         SELECT * FROM ip_works
         ORDER BY created_at DESC
-    ''').fetchall()
+    ''')
+    works = cursor.fetchall()
     
     return jsonify({
         'code': 200,
         'data': {
-            'list': [dict(work) for work in works],
+            'list': [work if isinstance(work, dict) else dict(work) for work in works],
             'total': len(works)
         }
     })
@@ -2913,9 +3154,11 @@ def create_admin_work():
         category = 'IP版权库'
     
     db = get_db()
-    cursor = db.execute('''
+    cursor = db.cursor()
+
+    cursor.execute('''
         INSERT INTO ip_works (user_id, title, student_name, image, qr_code, tags, cost, duration, price, copyright, introduction, category)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
     ''', (user_id, title, student_name, image, qr_code, json.dumps(tags), cost, duration, price, copyright, introduction, category))
     db.commit()
     
@@ -2931,7 +3174,9 @@ def update_admin_work(id):
     data = request.json
     db = get_db()
     
-    work = db.execute('SELECT * FROM ip_works WHERE id = ?', (id,)).fetchone()
+    cursor = db.cursor()
+    cursor.execute('SELECT * FROM ip_works WHERE id = %s', (id,))
+    work = cursor.fetchone()
     if not work:
         return jsonify({'code': 404, 'msg': '作品不存在'}), 404
     
@@ -2942,7 +3187,7 @@ def update_admin_work(id):
         if field in data:
             if field == 'category' and data[field] not in ['IP版权库', '社区分享']:
                 continue
-            update_fields.append(f'{field} = ?')
+            update_fields.append(f'{field} = %s')
             if field == 'tags':
                 update_values.append(json.dumps(data[field]))
             else:
@@ -2950,7 +3195,8 @@ def update_admin_work(id):
     
     if update_fields:
         update_values.append(id)
-        db.execute(f'UPDATE ip_works SET {", ".join(update_fields)} WHERE id = ?', update_values)
+        cursor = db.cursor()
+        cursor.execute(f'UPDATE ip_works SET {", ".join(update_fields)} WHERE id = %s', update_values)
         db.commit()
     
     return jsonify({'code': 200, 'msg': '更新成功'})
@@ -2959,11 +3205,14 @@ def update_admin_work(id):
 def delete_admin_work(id):
     db = get_db()
     
-    work = db.execute('SELECT * FROM ip_works WHERE id = ?', (id,)).fetchone()
+    cursor = db.cursor()
+    cursor.execute('SELECT * FROM ip_works WHERE id = %s', (id,))
+    work = cursor.fetchone()
     if not work:
         return jsonify({'code': 404, 'msg': '作品不存在'}), 404
     
-    db.execute('DELETE FROM ip_works WHERE id = ?', (id,))
+    cursor = db.cursor()
+    cursor.execute('DELETE FROM ip_works WHERE id = %s', (id,))
     db.commit()
     
     return jsonify({'code': 200, 'msg': '删除成功'})
@@ -2971,11 +3220,13 @@ def delete_admin_work(id):
 @app.route('/api/admin/orders', methods=['GET'])
 def get_admin_orders():
     db = get_db()
-    orders = db.execute('SELECT * FROM orders ORDER BY created_at DESC').fetchall()
+    cursor = db.cursor()
+    cursor.execute('SELECT * FROM orders ORDER BY created_at DESC')
+    orders = cursor.fetchall()
     
     orders_list = []
     for order in orders:
-        order_dict = dict(order)
+        order_dict = order if isinstance(order, dict) else dict(order)
         order_dict['contactCount'] = order_dict.get('contact_count', 0)
         if order_dict.get('tags') and order_dict['tags']:
             try:
@@ -3013,9 +3264,11 @@ def create_admin_order():
             tags = json.dumps(tags, ensure_ascii=False)
         
         db = get_db()
-        cursor = db.execute('''
+        cursor = db.cursor()
+
+        cursor.execute('''
             INSERT INTO orders (title, image, qrcode, price, deadline, status, tags, contact_count)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
         ''', (title, image, qrcode, price, deadline, status, tags, contact_count))
         db.commit()
         
@@ -3034,7 +3287,9 @@ def update_admin_order(order_id):
         data = request.get_json(force=True)
         db = get_db()
         
-        order = db.execute('SELECT * FROM orders WHERE id = ?', (order_id,)).fetchone()
+        cursor = db.cursor()
+        cursor.execute('SELECT * FROM orders WHERE id = %s', (order_id,))
+        order = cursor.fetchone()
         if not order:
             return jsonify({'code': 404, 'msg': '订单不存在'}), 404
         
@@ -3050,11 +3305,12 @@ def update_admin_order(order_id):
         if isinstance(tags, list):
             tags = json.dumps(tags, ensure_ascii=False)
         
-        db.execute('''
+        cursor = db.cursor()
+        cursor.execute('''
             UPDATE orders SET 
-                title = ?, image = ?, qrcode = ?, price = ?, deadline = ?, 
-                status = ?, tags = ?, contact_count = ?
-            WHERE id = ?
+                title = %s, image = %s, qrcode = %s, price = %s, deadline = %s, 
+                status = %s, tags = %s, contact_count = %s
+            WHERE id = %s
         ''', (title, image, qrcode, price, deadline, status, tags, contact_count, order_id))
         db.commit()
         
@@ -3068,11 +3324,14 @@ def delete_admin_order(order_id):
     try:
         db = get_db()
         
-        order = db.execute('SELECT * FROM orders WHERE id = ?', (order_id,)).fetchone()
+        cursor = db.cursor()
+        cursor.execute('SELECT * FROM orders WHERE id = %s', (order_id,))
+        order = cursor.fetchone()
         if not order:
             return jsonify({'code': 404, 'msg': '订单不存在'}), 404
         
-        db.execute('DELETE FROM orders WHERE id = ?', (order_id,))
+        cursor = db.cursor()
+        cursor.execute('DELETE FROM orders WHERE id = %s', (order_id,))
         db.commit()
         
         return jsonify({'code': 200, 'msg': '订单删除成功'})
@@ -3083,18 +3342,20 @@ def delete_admin_order(order_id):
 @app.route('/api/admin/users', methods=['GET'])
 def get_admin_users():
     db = get_db()
-    users = db.execute('''
+    cursor = db.cursor()
+    cursor.execute('''
         SELECT u.*, 
                (SELECT COUNT(*) FROM projects WHERE user_id = u.id) as project_count,
                (SELECT COUNT(*) FROM generation_records WHERE user_id = u.id) as record_count
         FROM users u
         ORDER BY u.created_at DESC
-    ''').fetchall()
+    ''')
+    users = cursor.fetchall()
     
     return jsonify({
         'code': 200,
         'data': {
-            'list': [dict(user) for user in users],
+            'list': [user if isinstance(user, dict) else dict(user) for user in users],
             'total': len(users)
         }
     })
@@ -3103,10 +3364,18 @@ def get_admin_users():
 def get_admin_stats():
     db = get_db()
     
-    user_count = db.execute('SELECT COUNT(*) as count FROM users').fetchone()['count']
-    project_count = db.execute('SELECT COUNT(*) as count FROM projects').fetchone()['count']
-    code_count = db.execute('SELECT COUNT(*) as count FROM invite_codes').fetchone()['count']
-    used_code_count = db.execute('SELECT COUNT(*) as count FROM invite_codes WHERE status = "used"').fetchone()['count']
+    cursor = db.cursor()
+    cursor.execute('SELECT COUNT(*) as count FROM users')
+    user_count = cursor.fetchone()['count']
+    cursor = db.cursor()
+    cursor.execute('SELECT COUNT(*) as count FROM projects')
+    project_count = cursor.fetchone()['count']
+    cursor = db.cursor()
+    cursor.execute('SELECT COUNT(*) as count FROM invite_codes')
+    code_count = cursor.fetchone()['count']
+    cursor = db.cursor()
+    cursor.execute('SELECT COUNT(*) as count FROM invite_codes WHERE status = "used"')
+    used_code_count = cursor.fetchone()['count']
     
     return jsonify({
         'code': 200,
@@ -3130,21 +3399,26 @@ def get_admin_power_logs():
         user_id = request.args.get('user_id', type=int)
         
         if user_id:
-            logs = db.execute('''
+            cursor = db.cursor()
+            cursor.execute('''
                 SELECT cpl.*, 
                        u.invite_code,
                        p.title as project_title
                 FROM compute_power_logs cpl
                 LEFT JOIN users u ON cpl.user_id = u.id
                 LEFT JOIN projects p ON cpl.project_id = p.id
-                WHERE cpl.user_id = ?
+                WHERE cpl.user_id = %s
                 ORDER BY cpl.created_at DESC
-                LIMIT ? OFFSET ?
-            ''', (user_id, page_size, offset)).fetchall()
+                LIMIT %s OFFSET %s
+            ''', (user_id, page_size, offset))
+            logs = cursor.fetchall()
             
-            total = db.execute('SELECT COUNT(*) as count FROM compute_power_logs WHERE user_id = ?', (user_id,)).fetchone()['count']
+            cursor = db.cursor()
+            cursor.execute('SELECT COUNT(*) as count FROM compute_power_logs WHERE user_id = %s', (user_id,))
+            total = cursor.fetchone()['count']
         else:
-            logs = db.execute('''
+            cursor = db.cursor()
+            cursor.execute('''
                 SELECT cpl.*, 
                        u.invite_code,
                        p.title as project_title
@@ -3152,12 +3426,18 @@ def get_admin_power_logs():
                 LEFT JOIN users u ON cpl.user_id = u.id
                 LEFT JOIN projects p ON cpl.project_id = p.id
                 ORDER BY cpl.created_at DESC
-                LIMIT ? OFFSET ?
-            ''', (page_size, offset)).fetchall()
+                LIMIT %s OFFSET %s
+            ''', (page_size, offset))
+
+            logs = cursor.fetchall()
             
-            total = db.execute('SELECT COUNT(*) as count FROM compute_power_logs').fetchone()['count']
+            cursor = db.cursor()
+            cursor.execute('SELECT COUNT(*) as count FROM compute_power_logs')
+            total = cursor.fetchone()['count']
         
-        total_power_used = db.execute('SELECT COALESCE(SUM(ABS(power_change)), 0) as total FROM compute_power_logs WHERE power_change < 0').fetchone()['total']
+        cursor = db.cursor()
+        cursor.execute('SELECT COALESCE(SUM(ABS(power_change)), 0) as total FROM compute_power_logs WHERE power_change < 0')
+        total_power_used = cursor.fetchone()['total']
         
         return jsonify({
             'code': 200,
@@ -3186,7 +3466,9 @@ def update_admin_user_power(user_id):
         
         db = get_db()
         
-        user = db.execute('SELECT * FROM users WHERE id = ?', (user_id,)).fetchone()
+        cursor = db.cursor()
+        cursor.execute('SELECT * FROM users WHERE id = %s', (user_id,))
+        user = cursor.fetchone()
         if not user:
             return jsonify({'code': 404, 'msg': '用户不存在'}), 404
         
@@ -3194,22 +3476,26 @@ def update_admin_user_power(user_id):
         
         if operation == 'set':
             power_change = new_power - current_power
-            db.execute('UPDATE users SET compute_power = ? WHERE id = ?', (new_power, user_id))
+            cursor = db.cursor()
+            cursor.execute('UPDATE users SET compute_power = %s WHERE id = %s', (new_power, user_id))
         elif operation == 'add':
             power_change = new_power
             new_power = current_power + new_power
-            db.execute('UPDATE users SET compute_power = ? WHERE id = ?', (new_power, user_id))
+            cursor = db.cursor()
+            cursor.execute('UPDATE users SET compute_power = %s WHERE id = %s', (new_power, user_id))
         elif operation == 'deduct':
             power_change = -abs(new_power)
             new_power = max(0, current_power - abs(new_power))
-            db.execute('UPDATE users SET compute_power = ? WHERE id = ?', (new_power, user_id))
+            cursor = db.cursor()
+            cursor.execute('UPDATE users SET compute_power = %s WHERE id = %s', (new_power, user_id))
         else:
             return jsonify({'code': 400, 'msg': '无效的操作类型'}), 400
         
-        db.execute('''
+        cursor = db.cursor()
+        cursor.execute('''
             INSERT INTO compute_power_logs 
             (user_id, operation_type, power_change, power_before, power_after, description)
-            VALUES (?, ?, ?, ?, ?, ?)
+            VALUES (%s, %s, %s, %s, %s, %s)
         ''', (user_id, f'admin_{operation}', power_change, current_power, new_power, description or f'管理员操作: {operation}'))
         
         db.commit()
@@ -3235,20 +3521,26 @@ def get_admin_advertisements():
         db = get_db()
         
         if status == 'all':
-            ads = db.execute('''
+            cursor = db.cursor()
+            cursor.execute('''
                 SELECT * FROM advertisements 
                 ORDER BY sort_order ASC, created_at DESC
-            ''').fetchall()
+            ''')
+
+            ads = cursor.fetchall()
         else:
-            ads = db.execute('''
+            cursor = db.cursor()
+            cursor.execute('''
                 SELECT * FROM advertisements 
-                WHERE status = ?
+                WHERE status = %s
                 ORDER BY sort_order ASC, created_at DESC
-            ''', (status,)).fetchall()
+            ''', (status,))
+
+            ads = cursor.fetchall()
         
         ads_list = []
         for ad in ads:
-            ad_dict = dict(ad)
+            ad_dict = ad if isinstance(ad, dict) else dict(ad)
             if ad_dict.get('image'):
                 ad_dict['image'] = convert_image_url(ad_dict['image'])
             ads_list.append(ad_dict)
@@ -3278,9 +3570,11 @@ def create_admin_advertisement():
         sort_order = data.get('sort_order', 0)
         
         db = get_db()
-        cursor = db.execute('''
+        cursor = db.cursor()
+
+        cursor.execute('''
             INSERT INTO advertisements (title, image, link_url, status, sort_order, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
         ''', (title, image, link_url, status, sort_order, datetime.now(), datetime.now()))
         
         db.commit()
@@ -3303,7 +3597,9 @@ def update_admin_advertisement(ad_id):
         
         db = get_db()
         
-        ad = db.execute('SELECT * FROM advertisements WHERE id = ?', (ad_id,)).fetchone()
+        cursor = db.cursor()
+        cursor.execute('SELECT * FROM advertisements WHERE id = %s', (ad_id,))
+        ad = cursor.fetchone()
         if not ad:
             return jsonify({'code': 404, 'msg': '广告位不存在'}), 404
         
@@ -3313,10 +3609,11 @@ def update_admin_advertisement(ad_id):
         status = data.get('status', ad['status'])
         sort_order = data.get('sort_order', ad['sort_order'])
         
-        db.execute('''
+        cursor = db.cursor()
+        cursor.execute('''
             UPDATE advertisements 
-            SET title = ?, image = ?, link_url = ?, status = ?, sort_order = ?, updated_at = ?
-            WHERE id = ?
+            SET title = %s, image = %s, link_url = %s, status = %s, sort_order = %s, updated_at = %s
+            WHERE id = %s
         ''', (title, image, link_url, status, sort_order, datetime.now(), ad_id))
         
         db.commit()
@@ -3333,11 +3630,14 @@ def delete_admin_advertisement(ad_id):
     try:
         db = get_db()
         
-        ad = db.execute('SELECT * FROM advertisements WHERE id = ?', (ad_id,)).fetchone()
+        cursor = db.cursor()
+        cursor.execute('SELECT * FROM advertisements WHERE id = %s', (ad_id,))
+        ad = cursor.fetchone()
         if not ad:
             return jsonify({'code': 404, 'msg': '广告位不存在'}), 404
         
-        db.execute('DELETE FROM advertisements WHERE id = ?', (ad_id,))
+        cursor = db.cursor()
+        cursor.execute('DELETE FROM advertisements WHERE id = %s', (ad_id,))
         db.commit()
         
         return jsonify({
@@ -3352,14 +3652,17 @@ def publish_admin_advertisement(ad_id):
     try:
         db = get_db()
         
-        ad = db.execute('SELECT * FROM advertisements WHERE id = ?', (ad_id,)).fetchone()
+        cursor = db.cursor()
+        cursor.execute('SELECT * FROM advertisements WHERE id = %s', (ad_id,))
+        ad = cursor.fetchone()
         if not ad:
             return jsonify({'code': 404, 'msg': '广告位不存在'}), 404
         
-        db.execute('''
+        cursor = db.cursor()
+        cursor.execute('''
             UPDATE advertisements 
-            SET status = 'published', updated_at = ?
-            WHERE id = ?
+            SET status = 'published', updated_at = %s
+            WHERE id = %s
         ''', (datetime.now(), ad_id))
         
         db.commit()
@@ -3376,14 +3679,17 @@ def unpublish_admin_advertisement(ad_id):
     try:
         db = get_db()
         
-        ad = db.execute('SELECT * FROM advertisements WHERE id = ?', (ad_id,)).fetchone()
+        cursor = db.cursor()
+        cursor.execute('SELECT * FROM advertisements WHERE id = %s', (ad_id,))
+        ad = cursor.fetchone()
         if not ad:
             return jsonify({'code': 404, 'msg': '广告位不存在'}), 404
         
-        db.execute('''
+        cursor = db.cursor()
+        cursor.execute('''
             UPDATE advertisements 
-            SET status = 'unpublished', updated_at = ?
-            WHERE id = ?
+            SET status = 'unpublished', updated_at = %s
+            WHERE id = %s
         ''', (datetime.now(), ad_id))
         
         db.commit()
@@ -3408,16 +3714,18 @@ def get_chat_sessions():
         return jsonify({'status': 'success', 'sessions': [], 'total': 0})
     
     db = get_db()
-    query = 'SELECT * FROM chat_sessions WHERE user_id = ?'
+    query = 'SELECT * FROM chat_sessions WHERE user_id = %s'
     params = [user_id]
     
     if project_id:
-        query += ' AND project_id = ?'
+        query += ' AND project_id = %s'
         params.append(project_id)
     
     query += ' ORDER BY update_time DESC'
     
-    sessions = db.execute(query, params).fetchall()
+    cursor = db.cursor()
+    cursor.execute(query, params)
+    sessions = cursor.fetchall()
     
     return jsonify({
         'status': 'success',
@@ -3439,9 +3747,11 @@ def create_chat_session():
     user_id = get_or_create_user(invite_code)
     
     db = get_db()
-    cursor = db.execute('''
+    cursor = db.cursor()
+
+    cursor.execute('''
         INSERT INTO chat_sessions (project_id, user_id, title, selected_people)
-        VALUES (?, ?, ?, ?)
+        VALUES (%s, %s, %s, %s)
     ''', (project_id, user_id, title, selected_people))
     db.commit()
     
@@ -3463,8 +3773,9 @@ def update_chat_session(session_id):
         return jsonify({'status': 'error', 'message': '用户不存在'}), 401
     
     db = get_db()
-    session = db.execute('SELECT * FROM chat_sessions WHERE id = ? AND user_id = ?', 
-                       (session_id, user_id)).fetchone()
+    cursor = db.cursor()
+    cursor.execute('SELECT * FROM chat_sessions WHERE id = %s AND user_id = %s', (session_id, user_id))
+    session = cursor.fetchone()
     
     if not session:
         return jsonify({'status': 'error', 'message': '会话不存在或无权访问'}), 404
@@ -3473,24 +3784,25 @@ def update_chat_session(session_id):
     values = []
     
     if 'title' in data:
-        updates.append('title = ?')
+        updates.append('title = %s')
         values.append(data['title'])
     if 'selected_people' in data:
-        updates.append('selected_people = ?')
+        updates.append('selected_people = %s')
         values.append(data['selected_people'])
     if 'conversation_id' in data:
-        updates.append('conversation_id = ?')
+        updates.append('conversation_id = %s')
         values.append(data['conversation_id'])
     if 'message_count' in data:
-        updates.append('message_count = ?')
+        updates.append('message_count = %s')
         values.append(data['message_count'])
     
     if updates:
-        updates.append('update_time = ?')
+        updates.append('update_time = %s')
         values.append(datetime.now())
         values.append(session_id)
         
-        db.execute(f'UPDATE chat_sessions SET {", ".join(updates)} WHERE id = ?', values)
+        cursor = db.cursor()
+        cursor.execute(f'UPDATE chat_sessions SET {", ".join(updates)} WHERE id = %s', values)
         db.commit()
     
     return jsonify({'status': 'success', 'message': '会话更新成功'})
@@ -3507,13 +3819,15 @@ def delete_chat_session(session_id):
         return jsonify({'status': 'error', 'message': '用户不存在'}), 401
     
     db = get_db()
-    session = db.execute('SELECT * FROM chat_sessions WHERE id = ? AND user_id = ?', 
-                       (session_id, user_id)).fetchone()
+    cursor = db.cursor()
+    cursor.execute('SELECT * FROM chat_sessions WHERE id = %s AND user_id = %s', (session_id, user_id))
+    session = cursor.fetchone()
     
     if not session:
         return jsonify({'status': 'error', 'message': '会话不存在或无权访问'}), 404
     
-    db.execute('DELETE FROM chat_sessions WHERE id = ?', (session_id,))
+    cursor = db.cursor()
+    cursor.execute('DELETE FROM chat_sessions WHERE id = %s', (session_id,))
     db.commit()
     
     return jsonify({'status': 'success', 'message': '会话已删除'})
@@ -3530,17 +3844,20 @@ def get_session_messages(session_id):
         return jsonify({'status': 'error', 'message': '用户不存在'}), 401
     
     db = get_db()
-    session = db.execute('SELECT * FROM chat_sessions WHERE id = ? AND user_id = ?', 
-                       (session_id, user_id)).fetchone()
+    cursor = db.cursor()
+    cursor.execute('SELECT * FROM chat_sessions WHERE id = %s AND user_id = %s', (session_id, user_id))
+    session = cursor.fetchone()
     
     if not session:
         return jsonify({'status': 'error', 'message': '会话不存在或无权访问'}), 404
     
-    messages = db.execute('''
+    cursor = db.cursor()
+    cursor.execute('''
         SELECT * FROM chat_messages 
-        WHERE user_id = ? AND chat_id = ?
+        WHERE user_id = %s AND chat_id = %s
         ORDER BY create_time ASC
-    ''', (user_id, session['conversation_id'] if session['conversation_id'] else '')).fetchall()
+    ''', (user_id, session['conversation_id'] if session['conversation_id'] else ''))
+    messages = cursor.fetchall()
     
     return jsonify({
         'status': 'success',

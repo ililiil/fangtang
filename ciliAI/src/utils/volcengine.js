@@ -153,6 +153,11 @@ export const sendVolcEngineRequest = async (action, payload, accessKeyId, secret
       project_id: projectId
     }
     
+    // 添加参考图参数
+    if (payload.image_urls && payload.image_urls.length > 0) {
+      requestData.reference_image = payload.image_urls[0]
+    }
+    
     console.log('发送请求到:', url)
     console.log('请求体:', requestData)
     

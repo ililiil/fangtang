@@ -1,0 +1,8 @@
+flask
+flask-cors
+python-dotenv
+volcengine
+requests
+Pillow
+pymysql
+cryptography
