@@ -1625,6 +1625,10 @@ def inpaint_image():
 
     clean_image_base64 = extract_base64(image_base64)
     clean_mask_base64 = extract_base64(mask_base64)
+    
+    logger.info(f"Inpaint - Image base64 length: {len(clean_image_base64) if clean_image_base64 else 0}")
+    logger.info(f"Inpaint - Mask base64 length: {len(clean_mask_base64) if clean_mask_base64 else 0}")
+    logger.info(f"Inpaint - Image starts with: {clean_image_base64[:50] if clean_image_base64 and len(clean_image_base64) > 50 else clean_image_base64}")
 
     params = {
         "req_key": "jimeng_image2image_dream_inpaint",
@@ -1636,6 +1640,8 @@ def inpaint_image():
         logger.info(f"Submitting inpaint task with prompt: {prompt}")
         visual_service = get_visual_service()
         submit_res = visual_service.common_json_handler("CVSync2AsyncSubmitTask", params)
+        
+        logger.info(f"Inpaint submit response: {submit_res}")
 
         if submit_res.get('code') != 10000:
             add_compute_power(user_id, power_cost, 'refund', '改图失败退还')

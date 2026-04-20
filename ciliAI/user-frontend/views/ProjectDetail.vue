@@ -557,14 +557,28 @@
                 v-for="item in editHistory" 
                 :key="item.id"
                 class="history-item"
-                @click="viewEditHistoryItem(item)"
               >
-                <div class="history-thumbnail">
+                <div class="history-thumbnail" @click="previewImage(item.imageUrl)" style="cursor: pointer;">
                   <img :src="item.imageUrl" :alt="item.prompt" />
                 </div>
                 <div class="history-info">
                   <div class="history-prompt">{{ item.prompt }}</div>
                   <div class="history-time">{{ item.createTime }}</div>
+                </div>
+                <div class="history-actions">
+                  <button class="action-btn small" @click="previewImage(item.imageUrl)" title="预览大图">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+                      <circle cx="12" cy="12" r="3"/>
+                    </svg>
+                  </button>
+                  <button class="action-btn small" @click="downloadImage(item.imageUrl)" title="下载图片">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                      <polyline points="7 10 12 15 17 10"/>
+                      <line x1="12" y1="15" x2="12" y2="3"/>
+                    </svg>
+                  </button>
                 </div>
               </div>
             </div>
@@ -827,8 +841,21 @@
       v-model="showImagePreview"
       width="80%"
       class="image-preview-dialog"
+      :show-close="true"
     >
-      <img :src="previewImageUrl" class="preview-image" />
+      <div class="preview-container">
+        <img :src="previewImageUrl" class="preview-image" />
+        <div class="preview-actions">
+          <button class="preview-action-btn" @click="downloadImage(previewImageUrl)">
+            <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="7 10 12 15 17 10"/>
+              <line x1="12" y1="15" x2="12" y2="3"/>
+            </svg>
+            <span>下载图片</span>
+          </button>
+        </div>
+      </div>
     </el-dialog>
 
   </div>
@@ -2185,6 +2212,49 @@ const updateEditMask = () => {
   editMaskData.value = editCanvasInstance.value.toDataURL('image/png')
 }
 
+const convertMaskToGrayscale = (maskDataUrl) => {
+  return new Promise((resolve) => {
+    const img = new Image()
+    img.onload = () => {
+      const canvas = document.createElement('canvas')
+      canvas.width = img.width
+      canvas.height = img.height
+      const ctx = canvas.getContext('2d')
+      
+      ctx.drawImage(img, 0, 0)
+      
+      const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height)
+      const data = imageData.data
+      
+      for (let i = 0; i < data.length; i += 4) {
+        const r = data[i]
+        const g = data[i + 1]
+        const b = data[i + 2]
+        const a = data[i + 3]
+        
+        if (a > 0 && (r > 0 || g > 0 || b > 0)) {
+          data[i] = 255
+          data[i + 1] = 255
+          data[i + 2] = 255
+          data[i + 3] = 255
+        } else {
+          data[i] = 0
+          data[i + 1] = 0
+          data[i + 2] = 0
+          data[i + 3] = 255
+        }
+      }
+      
+      ctx.putImageData(imageData, 0, 0)
+      
+      const grayscaleDataUrl = canvas.toDataURL('image/png')
+      console.log('Mask转换为灰度图成功，长度:', grayscaleDataUrl.length)
+      resolve(grayscaleDataUrl)
+    }
+    img.src = maskDataUrl
+  })
+}
+
 const applyEdit = async (image, index) => {
   if (!editMaskData.value) {
     ElMessage.warning('请先绘制要修改的区域')
@@ -2204,13 +2274,15 @@ const applyEdit = async (image, index) => {
     console.log('Mask长度:', editMaskData.value.length)
     console.log('提示词:', editPrompt.value.trim())
 
-    // 将图片URL转换为base64
     const imageBase64 = await urlToBase64(editingImageUrl.value)
     console.log('图片Base64长度:', imageBase64.length)
+    
+    const grayscaleMask = await convertMaskToGrayscale(editMaskData.value)
+    console.log('灰度Mask长度:', grayscaleMask.length)
 
     const params = {
       image: imageBase64,
-      mask: editMaskData.value,
+      mask: grayscaleMask,
       prompt: editPrompt.value.trim()
     }
 
@@ -2227,6 +2299,8 @@ const applyEdit = async (image, index) => {
 
       ElMessage.success('局部重绘成功')
       cancelEdit()
+      
+      await loadEditHistory()
     } else {
       throw new Error(submitResponse.message || '处理失败')
     }
@@ -2963,6 +3037,38 @@ onMounted(() => {
   background-color: #BACACB;
 }
 
+.history-actions {
+  display: flex;
+  gap: 4px;
+  margin-left: auto;
+  align-items: center;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+.history-item:hover .history-actions {
+  opacity: 1;
+}
+
+.history-actions .action-btn.small {
+  width: 28px;
+  height: 28px;
+  padding: 4px;
+  border: none;
+  background: rgba(255, 255, 255, 0.8);
+  border-radius: 4px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.2s ease;
+}
+
+.history-actions .action-btn.small:hover {
+  background: #fff;
+  transform: scale(1.1);
+}
+
 .history-thumbnail {
   width: 60px;
   height: 60px;
@@ -3607,6 +3713,39 @@ onMounted(() => {
   object-fit: contain;
   position: relative;
   z-index: 10000;
+}
+
+.preview-container {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+}
+
+.preview-actions {
+  display: flex;
+  gap: 12px;
+  padding: 12px;
+}
+
+.preview-action-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 20px;
+  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  color: white;
+  border: none;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 500;
+  transition: all 0.3s ease;
+}
+
+.preview-action-btn:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 4px 12px rgba(102, 126, 234, 0.4);
 }
 
 @media (max-width: 1024px) {
